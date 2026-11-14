@@ -33,9 +33,12 @@
 #include <Preferences.h>
 #include <sys/time.h>
 
+#include <lwip/sockets.h>
+
 #include "esp_camera.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 
 #include "secrets.h"
 
@@ -192,6 +195,19 @@ static unsigned long lastReconnectAttempt = 0;
 static unsigned long wifiDownSince = 0;
 
 
+static uint32_t nextFrameSeq()
+{
+  uint32_t next = frameSeq + 1;
+  frameSeq = next;
+  return next;
+}
+
+static void noteCaptureFailure()
+{
+  captureFailures = captureFailures + 1;
+}
+
+
 // ================================================================
 // OLED
 // ================================================================
@@ -306,8 +322,9 @@ static int parseFramesize(const char *text)
 // CLOCK
 // ================================================================
 
-// The camera clock: seconds since power-on. Frame timestamps and
-// /info "time" use this one clock so a reader can line them up.
+// The camera clock: seconds since the camera started. The camera
+// driver stamps each frame from the high-resolution timer, so /info
+// "time" reads that same timer and a reader can line the two up.
 static void formatTimeval(const struct timeval &tv, char *out, size_t cap)
 {
   snprintf(out, cap, "%lld.%06ld", (long long)tv.tv_sec, (long)tv.tv_usec);
@@ -315,9 +332,15 @@ static void formatTimeval(const struct timeval &tv, char *out, size_t cap)
 
 static void formatNow(char *out, size_t cap)
 {
-  struct timeval now;
-  gettimeofday(&now, NULL);
-  formatTimeval(now, out, cap);
+  int64_t micros = esp_timer_get_time();
+
+  snprintf(
+    out,
+    cap,
+    "%lld.%06ld",
+    (long long)(micros / 1000000LL),
+    (long)(micros % 1000000LL)
+  );
 }
 
 
@@ -678,7 +701,7 @@ static esp_err_t captureHandler(httpd_req_t *req)
     char sequence[16];
 
     formatTimeval(fb->timestamp, timestamp, sizeof(timestamp));
-    snprintf(sequence, sizeof(sequence), "%lu", (unsigned long)(++frameSeq));
+    snprintf(sequence, sizeof(sequence), "%lu", (unsigned long)nextFrameSeq());
 
     httpd_resp_set_type(req, "image/jpeg");
     httpd_resp_set_hdr(req, "Content-Disposition", "inline; filename=capture.jpg");
@@ -693,7 +716,7 @@ static esp_err_t captureHandler(httpd_req_t *req)
   }
   else
   {
-    captureFailures++;
+    noteCaptureFailure();
     Serial.println("Camera capture failed");
   }
 
@@ -711,6 +734,83 @@ static esp_err_t captureHandler(httpd_req_t *req)
   }
 
   return result;
+}
+
+
+// ================================================================
+// SENSOR SPEED TEST
+// ================================================================
+
+// Grabs frames back to back without sending them, so the answer is
+// how fast the sensor delivers at the current settings with the
+// network taken out of the picture.
+static esp_err_t benchHandler(httpd_req_t *req)
+{
+  char query[48];
+  char value[12];
+  int frames = 20;
+
+  if (
+    httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+    httpd_query_key_value(query, "frames", value, sizeof(value)) == ESP_OK
+  )
+  {
+    frames = constrain(atoi(value), 1, 100);
+  }
+
+  if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(6000)) != pdTRUE)
+  {
+    return sendError(req, "503 Service Unavailable", "{\"error\":\"camera busy\"}");
+  }
+
+  // The first frame may already be waiting; start timing after it.
+  discardFramesLocked(1);
+
+  int64_t start = esp_timer_get_time();
+  uint32_t bytes = 0;
+  int got = 0;
+  int width = 0;
+  int height = 0;
+
+  for (int i = 0; i < frames; i++)
+  {
+    camera_fb_t *fb = esp_camera_fb_get();
+
+    if (!fb)
+    {
+      continue;
+    }
+
+    bytes += fb->len;
+    width = fb->width;
+    height = fb->height;
+    got++;
+    esp_camera_fb_return(fb);
+  }
+
+  uint32_t elapsedMs = (uint32_t)((esp_timer_get_time() - start) / 1000LL);
+
+  xSemaphoreGive(cameraMutex);
+
+  uint32_t tenths = elapsedMs > 0 ? (uint32_t)(got * 10000UL / elapsedMs) : 0;
+
+  char json[192];
+  int length = snprintf(
+    json,
+    sizeof(json),
+    "{\"frames\":%d,\"ms\":%lu,\"fps\":%lu.%lu,\"bytes_avg\":%lu,\"width\":%d,\"height\":%d}",
+    got,
+    (unsigned long)elapsedMs,
+    (unsigned long)(tenths / 10),
+    (unsigned long)(tenths % 10),
+    (unsigned long)(got > 0 ? bytes / got : 0),
+    width,
+    height
+  );
+
+  httpd_resp_set_type(req, "application/json");
+  setCommonHeaders(req);
+  return httpd_resp_send(req, json, length);
 }
 
 
@@ -912,6 +1012,12 @@ static esp_err_t streamHandler(httpd_req_t *req)
 
   setCommonHeaders(req);
 
+  // Each frame is a few small writes around one large one. Without
+  // this the stack holds a small write back until the reader has
+  // acknowledged the one before, which stalls every frame.
+  int noDelay = 1;
+  setsockopt(httpd_req_to_sockfd(req), IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+
   Serial.println("Stream reader connected");
 
   kickRequested = false;
@@ -935,7 +1041,7 @@ static esp_err_t streamHandler(httpd_req_t *req)
     if (!fb)
     {
       xSemaphoreGive(cameraMutex);
-      captureFailures++;
+      noteCaptureFailure();
       Serial.println("Camera frame capture failed");
       delay(50);
 
@@ -964,7 +1070,7 @@ static esp_err_t streamHandler(httpd_req_t *req)
       "X-Seq: %lu\r\n\r\n",
       (unsigned int)fb->len,
       timestamp,
-      (unsigned long)(++frameSeq)
+      (unsigned long)nextFrameSeq()
     );
 
     result = httpd_resp_send_chunk(req, header, headerLength);
@@ -1046,12 +1152,17 @@ static void startServers()
   webConfig.server_port = 80;
   webConfig.lru_purge_enable = true;
 
+  // Handlers format a JSON document on the stack; the default 4 KB is
+  // too little headroom for that.
+  webConfig.stack_size = 8192;
+
   if (httpd_start(&webServer, &webConfig) == ESP_OK)
   {
     registerUri(webServer, "/", indexHandler);
     registerUri(webServer, "/capture", captureHandler);
     registerUri(webServer, "/info", infoHandler);
     registerUri(webServer, "/control", controlHandler);
+    registerUri(webServer, "/bench", benchHandler);
     Serial.println("Web server started");
   }
   else
@@ -1063,6 +1174,7 @@ static void startServers()
 
   streamConfig.server_port = 81;
   streamConfig.ctrl_port = webConfig.ctrl_port + 1;
+  streamConfig.stack_size = 8192;
 
   // A reader that vanished without closing is dropped after this many
   // seconds of failed sends, freeing the single stream slot.
@@ -1182,7 +1294,7 @@ static void startDiscovery()
   {
     MDNS.addService("http", "tcp", 80);
     MDNS.addService("pybravo-cam", "tcp", 80);
-    MDNS.addServiceTxt("pybravo-cam", "tcp", "id", cameraId);
+    MDNS.addServiceTxt("pybravo-cam", "tcp", "id", (const char *)cameraId);
     MDNS.addServiceTxt("pybravo-cam", "tcp", "api", "2");
     MDNS.addServiceTxt("pybravo-cam", "tcp", "fw", FIRMWARE_VERSION);
     MDNS.addServiceTxt("pybravo-cam", "tcp", "model", CAMERA_MODEL);
