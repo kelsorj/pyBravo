@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from pybravo.vision.discovery import DISCOVERY_PROBE, SERVICE_NAME
 from pybravo.vision.mjpeg import format_part
+from pybravo.vision.udp_stream import SUBSCRIBE_PROBE, UNSUBSCRIBE_PROBE, build_fragments
 
 BOUNDARY = b"123456789000000000000987654321"
 
@@ -68,6 +69,8 @@ class FakeCameraDevice:
       * ``omit_content_length`` — leave ``Content-Length`` out of stream parts.
       * ``single_viewer`` — a second stream reader waits until the first is
         gone, as the real device's single stream task does.
+      * ``udp_drop_every`` — leave out one datagram of every Nth UDP frame, so
+        that frame can never be completed.
     """
 
     def __init__(
@@ -82,6 +85,8 @@ class FakeCameraDevice:
         stall_after: int | None = None,
         drop_after: int | None = None,
         capture_delay_s: float = 0.0,
+        udp_payload_bytes: int = 200,
+        udp_drop_every: int | None = None,
     ) -> None:
         self.api = api
         self.fps = fps
@@ -92,6 +97,12 @@ class FakeCameraDevice:
         self.stall_after = stall_after
         self.drop_after = drop_after
         self.capture_delay_s = capture_delay_s
+        self.udp_payload_bytes = udp_payload_bytes
+        self.udp_drop_every = udp_drop_every
+        self.udp_frames_sent = 0
+        self._subscriber: tuple[str, int] | None = None
+        self._subscriber_seen = 0.0
+        self._subscriber_interval = 0.0
 
         self.settings: dict[str, int | str] = {"framesize": "svga", "quality": 12}
         self.frames_sent = 0
@@ -150,9 +161,10 @@ class FakeCameraDevice:
             thread.start()
             self._threads.append(thread)
         if self._udp is not None:
-            thread = threading.Thread(target=self._serve_discovery, daemon=True)
-            thread.start()
-            self._threads.append(thread)
+            for target in (self._serve_discovery, self._serve_udp_video):
+                thread = threading.Thread(target=target, daemon=True)
+                thread.start()
+                self._threads.append(thread)
         return self
 
     def stop(self) -> None:
@@ -202,6 +214,8 @@ class FakeCameraDevice:
             "uptime_s": int(self.device_time()),
             "free_heap": 200000,
             "free_psram": 3000000,
+            "udp_stream": True,
+            "udp_streaming": self._subscriber is not None,
             "time": round(self.device_time(), 6),
         }
 
@@ -217,9 +231,37 @@ class FakeCameraDevice:
                 payload, sender = self._udp.recvfrom(256)
             except (TimeoutError, OSError):
                 continue
-            if payload.startswith(DISCOVERY_PROBE):
+            if payload.startswith(SUBSCRIBE_PROBE):
+                text = payload.decode("ascii", errors="replace")
+                fps = float(text.split("fps=", 1)[1].split()[0]) if "fps=" in text else self.fps
+                self._subscriber_interval = 1.0 / fps
+                self._subscriber_seen = time.monotonic()
+                self._subscriber = sender
+            elif payload.startswith(UNSUBSCRIBE_PROBE):
+                self._subscriber = None
+            elif payload.startswith(DISCOVERY_PROBE):
                 self.discovery_probes += 1
                 self._udp.sendto(json.dumps(self.info()).encode("utf-8"), sender)
+
+    def _serve_udp_video(self) -> None:
+        """Send frames to the subscriber until the subscription lapses."""
+        assert self._udp is not None
+        while not self._stop.is_set():
+            subscriber = self._subscriber
+            if subscriber is None or time.monotonic() - self._subscriber_seen > 3.0:
+                time.sleep(0.005)
+                continue
+            seq, jpeg = self._next_frame()
+            datagrams = build_fragments(jpeg, seq, int(self.device_time() * 1_000_000), self.udp_payload_bytes)
+            self.udp_frames_sent += 1
+            if self.udp_drop_every and self.udp_frames_sent % self.udp_drop_every == 0:
+                datagrams = datagrams[:-1]
+            try:
+                for datagram in datagrams:
+                    self._udp.sendto(datagram, subscriber)
+            except OSError:
+                pass
+            time.sleep(self._subscriber_interval)
 
     def _web_handler(self) -> type[BaseHTTPRequestHandler]:
         device = self

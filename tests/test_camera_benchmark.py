@@ -9,6 +9,8 @@ from tests.fakes.fake_camera_device import FRAME_HEIGHT, FRAME_WIDTH, FakeCamera
 def _run(camera, **kwargs):
     targets = [("127.0.0.1", camera.udp_port)] if camera.api >= 2 else None
     # No real adapters: a test must not broadcast on the network it runs on.
+    if camera.api >= 2:
+        kwargs.setdefault("udp_port", camera.udp_port)
     return bench.run(camera.base_url, seconds=0.4, captures=3, discovery_targets=targets,
                      discovery_adapters=[], **kwargs)
 
@@ -55,6 +57,8 @@ def test_version_two_camera_passes_every_contract_item():
     assert report["camera"]["api"] == 2
     failed = [entry for entry in report["contract"] if not entry["ok"]]
     assert failed == []
+    assert report["udp"]["frames"] > 5 and report["udp"]["incomplete"] == 0 and report["udp"]["error"] is None
+    assert "UDP video" in bench.format_report(report)
     assert {entry["item"] for entry in report["contract"]} >= {
         "stream parts carry X-Seq",
         "answers the discovery broadcast",
@@ -67,6 +71,7 @@ def test_version_one_camera_is_measured_and_noted_not_failed():
         report = _run(camera, stream_url=camera.stream_url)
 
     assert report["camera"]["api"] == 1
+    assert report["udp"] is None and "UDP video" not in bench.format_report(report)
     by_item = {entry["item"]: entry for entry in report["contract"]}
     assert by_item["stream delivers frames"]["ok"]
     assert by_item["capture returns a JPEG"]["ok"]
@@ -79,7 +84,7 @@ def test_version_one_camera_is_measured_and_noted_not_failed():
 def test_missing_content_length_and_silent_discovery_fail_the_contract():
     with FakeCameraDevice(omit_content_length=True) as camera:
         report = bench.run(camera.base_url, seconds=0.4, captures=1, discovery_targets=[("127.0.0.1", 9)],
-                           discovery_adapters=[])
+                           discovery_adapters=[], udp_port=camera.udp_port)
 
     failed = {entry["item"] for entry in report["contract"] if entry["required"] and not entry["ok"]}
     assert failed == {"stream parts carry Content-Length", "answers the discovery broadcast"}
@@ -88,7 +93,7 @@ def test_missing_content_length_and_silent_discovery_fail_the_contract():
 def test_report_text_names_the_measurements_and_marks_failures():
     with FakeCameraDevice(omit_content_length=True) as camera:
         report = bench.run(camera.base_url, seconds=0.3, captures=1, discovery_targets=[("127.0.0.1", 9)],
-                           discovery_adapters=[])
+                           discovery_adapters=[], udp_port=camera.udp_port)
     text = bench.format_report(report)
 
     assert f"{FRAME_WIDTH}x{FRAME_HEIGHT}" in text

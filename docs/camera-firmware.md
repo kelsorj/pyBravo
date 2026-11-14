@@ -18,6 +18,7 @@ authorise motion.
 | Identity and status | `GET http://<camera>/info` | version 2 |
 | Settings | `GET http://<camera>/control?var=…&val=…` | version 2 |
 | Discovery reply | UDP port 7651 | version 2 |
+| UDP video | UDP port 7651, by subscription | optional |
 | Name on the network | mDNS `xiaocam-<id>.local`, service `_pybravo-cam._tcp` | version 2 |
 
 **Version 1** is a camera that offers only the first two rows. pyBravo reads it,
@@ -54,6 +55,44 @@ through pyBravo, not open the camera directly. A reader that vanished without
 closing its connection is dropped after a few seconds of failed sends, and
 `/control?var=kick_stream&val=1` ends the current stream at once so a new reader
 can connect.
+
+## UDP video (optional)
+
+The HTTP stream runs over TCP, and a small board's TCP stack may keep only a
+few packets in flight, which caps the frame rate well below what the sensor
+and the radio can do. A camera can also send the same frames as UDP datagrams.
+A lost datagram then costs one frame instead of stalling the stream.
+
+A camera that offers it reports `"udp_stream": true` in `/info`.
+
+**Subscribing.** The reader sends the ASCII datagram
+`pybravo-camera-subscribe/1` to UDP port 7651, optionally followed by
+` fps=<n>` to cap the rate. Frames are sent back to the address and port the
+request came from. The subscription lapses three seconds after the last
+request, so the reader repeats it every second; a reader that disappears stops
+the traffic by itself. `pybravo-camera-unsubscribe/1` ends it at once. There is
+one subscriber at a time, and the latest request wins.
+
+**Datagrams.** Each frame is cut into pieces of at most 1400 bytes. Every
+datagram starts with a 28-byte header, in network byte order:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | The ASCII letters `PBCV` |
+| 4 | 1 | Format version, `1` |
+| 5 | 1 | Reserved, `0` |
+| 6 | 2 | Index of this piece within the frame, from 0 |
+| 8 | 2 | Number of pieces in the frame |
+| 10 | 2 | Bytes of JPEG in this datagram |
+| 12 | 4 | Frame counter, the same counter as `X-Seq` |
+| 16 | 4 | Length of the whole frame in bytes |
+| 20 | 8 | Camera clock when the frame was exposed, in microseconds |
+
+The reader puts a frame together when it has every piece. When a piece of a
+newer frame arrives first, the older frame is abandoned.
+
+UDP video and the HTTP stream can run at the same time; they share the sensor,
+so each then gets a share of the frames.
 
 ## One picture
 
@@ -172,14 +211,23 @@ python scripts/camera_benchmark.py http://192.168.0.50 --seconds 10
 
 It reports the stream frame rate, the gap between frames, frame size in bytes,
 throughput, single-capture time, and a pass or fail for each contract item.
-`--discover` lists every camera that answers the broadcast.
+When the camera offers UDP video it measures that too, so the two can be
+compared on the same link. `--discover` lists every camera that answers the
+broadcast.
 
 ## Getting more frames per second
 
 Frame rate is mostly frame size in bytes against what the WiFi link carries.
+The sensor is rarely the limit: the supplied firmware's `/bench` reports how
+fast the sensor delivers frames with nothing sent, typically well above what
+the network carries.
 
 - Check `rssi` first. A weak signal caps everything; move the camera or fit its
   antenna.
+- Signal strength is not the whole story. A camera on a busy shared network, or
+  sitting next to USB 3 devices, can show a good `rssi` and still carry little.
+  A network of its own, a short hop from the computer, is the reliable fix.
+- Compare the HTTP stream with UDP video in the benchmark and use the faster.
 - Stream at `svga` or `vga` and take a large picture only when it is needed.
 - Raise `quality` (a larger number) until the picture is just good enough.
 - Light the scene. A dark picture is noisy, and noise compresses badly.

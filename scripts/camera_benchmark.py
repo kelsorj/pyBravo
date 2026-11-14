@@ -23,8 +23,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pybravo.vision.discovery import discover_cameras, probe_camera  # noqa: E402
+from pybravo.vision.discovery import DISCOVERY_PORT, discover_cameras, probe_camera  # noqa: E402
 from pybravo.vision.mjpeg import MjpegReader, boundary_from_content_type, jpeg_size  # noqa: E402
+from pybravo.vision.udp_stream import UdpFrameReceiver  # noqa: E402
 
 _INFO_FIELDS = (
     "service", "api", "id", "name", "firmware", "stream_port", "width", "height", "quality", "fps", "rssi", "time",
@@ -121,6 +122,48 @@ def measure_stream(stream_url: str, seconds: float = 8.0, timeout_s: float = 6.0
     }
 
 
+def measure_udp(host: str, seconds: float = 8.0, *, port: int = DISCOVERY_PORT, timeout_s: float = 3.0) -> dict:
+    """Subscribe to UDP video for ``seconds`` and report rate, frame size and losses."""
+    arrivals: list[float] = []
+    sizes: list[int] = []
+    seqs: list[int] = []
+    resolution = None
+    error = None
+    incomplete = 0
+    started = time.monotonic()
+    try:
+        with UdpFrameReceiver(host, port, timeout_s=timeout_s) as receiver:
+            while time.monotonic() - started < seconds:
+                frame = receiver.read_frame()
+                if frame is None:
+                    error = "no frames arrived"
+                    break
+                arrivals.append(time.monotonic())
+                sizes.append(len(frame.jpeg))
+                seqs.append(frame.seq)
+                resolution = resolution or jpeg_size(frame.jpeg)
+            incomplete = receiver.incomplete
+    except OSError as exc:
+        error = str(exc)
+
+    gaps_ms = [(later - earlier) * 1000.0 for earlier, later in zip(arrivals, arrivals[1:])]
+    span = arrivals[-1] - arrivals[0] if len(arrivals) > 1 else 0.0
+    return {
+        "frames": len(arrivals),
+        "fps": (len(arrivals) - 1) / span if span > 0 else 0.0,
+        "gap_ms": _stats(gaps_ms),
+        "bytes": _stats([float(size) for size in sizes]),
+        "mbit_s": (sum(sizes[1:]) * 8 / span / 1e6) if span > 0 else 0.0,
+        "resolution": list(resolution) if resolution else None,
+        # Frames that arrived with a datagram missing and were abandoned.
+        "incomplete": incomplete,
+        # Sequence numbers never seen. The counter is shared with the HTTP
+        # stream and captures, so another reader's frames count here too.
+        "skipped": (seqs[-1] - seqs[0] + 1) - len(seqs) if len(seqs) > 1 else 0,
+        "error": error,
+    }
+
+
 def check_contract(camera: dict, stream: dict, capture: dict, *, discovery_timeout_s: float = 1.0,
                    discovery_targets: list[tuple[str, int]] | None = None,
                    discovery_adapters: list[dict] | None = None) -> list[dict]:
@@ -154,14 +197,15 @@ def check_contract(camera: dict, stream: dict, capture: dict, *, discovery_timeo
 
 def run(base_url: str, *, seconds: float, captures: int, stream_url: str | None = None,
         discovery_targets: list[tuple[str, int]] | None = None,
-        discovery_adapters: list[dict] | None = None) -> dict:
+        discovery_adapters: list[dict] | None = None, udp_port: int = DISCOVERY_PORT) -> dict:
     """Probe, measure and check one camera."""
     camera = probe_camera(base_url)
     stream = measure_stream(stream_url or camera["stream_url"], seconds)
     capture = measure_capture(camera["capture_url"], captures)
+    udp = measure_udp(camera["ip"], seconds, port=udp_port) if camera.get("udp_stream") else None
     contract = check_contract(camera, stream, capture, discovery_targets=discovery_targets,
                               discovery_adapters=discovery_adapters)
-    return {"camera": camera, "stream": stream, "capture": capture, "contract": contract}
+    return {"camera": camera, "stream": stream, "udp": udp, "capture": capture, "contract": contract}
 
 
 def _fmt(value: float | None, pattern: str = "{:.0f}") -> str:
@@ -188,6 +232,20 @@ def format_report(report: dict) -> str:
         f"{_fmt(stream['bytes']['max'])} bytes",
         f"  throughput      {stream['mbit_s']:.2f} Mbit/s",
         f"  dropped frames  {'unknown' if stream['dropped'] is None else stream['dropped']}",
+    ]
+    udp = report.get("udp")
+    if udp:
+        lines += [
+            "",
+            "UDP video",
+            f"  frame rate      {udp['fps']:.2f} fps over {udp['frames']} frames"
+            + (f" ({udp['error']})" if udp["error"] else ""),
+            f"  gap between     {_fmt(udp['gap_ms']['min'])} / {_fmt(udp['gap_ms']['avg'])} / "
+            f"{_fmt(udp['gap_ms']['max'])} ms (min / avg / max)",
+            f"  throughput      {udp['mbit_s']:.2f} Mbit/s",
+            f"  lost frames     {udp['incomplete']} arrived incomplete, {udp['skipped']} sequence numbers skipped",
+        ]
+    lines += [
         "",
         "Single capture",
         f"  time            {_fmt(capture['ms']['min'])} / {_fmt(capture['ms']['avg'])} / "

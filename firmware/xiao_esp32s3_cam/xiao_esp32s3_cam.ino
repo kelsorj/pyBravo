@@ -71,7 +71,16 @@ typedef esp_err_t (*UriHandler)(httpd_req_t *);
 
 #define DISCOVERY_PORT 7651
 #define DISCOVERY_PROBE "pybravo-camera-discover/1"
+#define SUBSCRIBE_PROBE "pybravo-camera-subscribe/1"
+#define UNSUBSCRIBE_PROBE "pybravo-camera-unsubscribe/1"
 #define SERVICE_NAME "pybravo-camera"
+
+// UDP video. Each frame is cut into datagrams that fit one network
+// packet, each with a fixed header. A subscription lapses unless the
+// reader repeats it, so a reader that disappears stops the traffic.
+#define UDP_HEADER_BYTES 28
+#define UDP_PAYLOAD_BYTES 1400
+#define UDP_SUBSCRIPTION_MS 3000UL
 
 // Restart rules. A camera nobody can reach is worth less than a
 // camera that restarts.
@@ -184,6 +193,14 @@ static int maxFramesize = FRAMESIZE_UXGA;
 
 static volatile bool streamActive = false;
 static volatile bool kickRequested = false;
+
+// UDP video subscriber. The address is kept in network byte order.
+static volatile uint32_t udpSubscriberIp = 0;
+static volatile uint16_t udpSubscriberPort = 0;
+static volatile uint32_t udpSubscriberSeen = 0;
+static volatile uint32_t udpMinIntervalMs = 0;
+static volatile bool udpActive = false;
+static volatile uint32_t udpFpsTenths = 0;
 static volatile uint32_t frameSeq = 0;
 static volatile uint32_t fpsTenths = 0;
 static volatile uint32_t captureFailures = 0;
@@ -341,6 +358,88 @@ static void formatNow(char *out, size_t cap)
     (long long)(micros / 1000000LL),
     (long)(micros % 1000000LL)
   );
+}
+
+
+// ================================================================
+// JPEG LENGTH
+// ================================================================
+
+// The camera driver sometimes returns a buffer holding several frames
+// back to back and reports their combined length. Sending that would
+// multiply the bytes on the network for nothing, so every frame is
+// cut to the first complete picture: the one the timestamp belongs to.
+//
+// Walks the header segments to the start of the picture data, then
+// looks for the end marker. Inside picture data an 0xFF byte is always
+// followed by 0x00 or a restart marker, so the first 0xFF 0xD9 is the
+// real end.
+static size_t firstJpegLength(const uint8_t *data, size_t length)
+{
+  if (length < 4 || data[0] != 0xFF || data[1] != 0xD8)
+  {
+    return length;
+  }
+
+  size_t index = 2;
+
+  while (index + 4 <= length)
+  {
+    if (data[index] != 0xFF)
+    {
+      return length;
+    }
+
+    uint8_t marker = data[index + 1];
+
+    if (marker == 0xFF)
+    {
+      index++;
+      continue;
+    }
+
+    if (marker == 0xD9)
+    {
+      return index + 2;
+    }
+
+    size_t segment = ((size_t)data[index + 2] << 8) | data[index + 3];
+
+    if (segment < 2)
+    {
+      return length;
+    }
+
+    index += 2 + segment;
+
+    if (marker == 0xDA)
+    {
+      break;
+    }
+  }
+
+  while (index + 1 < length)
+  {
+    const uint8_t *hit = (const uint8_t *)memchr(data + index, 0xFF, length - 1 - index);
+
+    if (!hit)
+    {
+      return length;
+    }
+
+    index = (size_t)(hit - data);
+
+    uint8_t next = data[index + 1];
+
+    if (next == 0xD9)
+    {
+      return index + 2;
+    }
+
+    index += (next == 0xFF) ? 1 : 2;
+  }
+
+  return length;
 }
 
 
@@ -534,6 +633,7 @@ static size_t buildInfoJson(char *out, size_t cap)
     "\"rssi\":%d,\"uptime_s\":%lu,"
     "\"free_heap\":%lu,\"free_psram\":%lu,"
     "\"aec\":%d,\"agc\":%d,\"awb\":%d,\"light\":%d,"
+    "\"udp_stream\":true,\"udp_streaming\":%s,\"udp_fps\":%lu.%lu,"
     "\"time\":%s}",
     cameraId,
     hostName,
@@ -553,6 +653,9 @@ static size_t buildInfoJson(char *out, size_t cap)
     settings.agc,
     settings.awb,
     settings.light,
+    udpActive ? "true" : "false",
+    (unsigned long)(udpFpsTenths / 10),
+    (unsigned long)(udpFpsTenths % 10),
     now
   );
 
@@ -709,7 +812,7 @@ static esp_err_t captureHandler(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Seq", sequence);
     setCommonHeaders(req);
 
-    result = httpd_resp_send(req, (const char *)fb->buf, fb->len);
+    result = httpd_resp_send(req, (const char *)fb->buf, firstJpegLength(fb->buf, fb->len));
 
     esp_camera_fb_return(fb);
     captureFailures = 0;
@@ -768,6 +871,7 @@ static esp_err_t benchHandler(httpd_req_t *req)
 
   int64_t start = esp_timer_get_time();
   uint32_t bytes = 0;
+  uint32_t rawBytes = 0;
   int got = 0;
   int width = 0;
   int height = 0;
@@ -781,7 +885,8 @@ static esp_err_t benchHandler(httpd_req_t *req)
       continue;
     }
 
-    bytes += fb->len;
+    bytes += firstJpegLength(fb->buf, fb->len);
+    rawBytes += fb->len;
     width = fb->width;
     height = fb->height;
     got++;
@@ -794,16 +899,17 @@ static esp_err_t benchHandler(httpd_req_t *req)
 
   uint32_t tenths = elapsedMs > 0 ? (uint32_t)(got * 10000UL / elapsedMs) : 0;
 
-  char json[192];
+  char json[256];
   int length = snprintf(
     json,
     sizeof(json),
-    "{\"frames\":%d,\"ms\":%lu,\"fps\":%lu.%lu,\"bytes_avg\":%lu,\"width\":%d,\"height\":%d}",
+    "{\"frames\":%d,\"ms\":%lu,\"fps\":%lu.%lu,\"bytes_avg\":%lu,\"buffer_bytes_avg\":%lu,\"width\":%d,\"height\":%d}",
     got,
     (unsigned long)elapsedMs,
     (unsigned long)(tenths / 10),
     (unsigned long)(tenths % 10),
     (unsigned long)(got > 0 ? bytes / got : 0),
+    (unsigned long)(got > 0 ? rawBytes / got : 0),
     width,
     height
   );
@@ -1059,6 +1165,8 @@ static esp_err_t streamHandler(httpd_req_t *req)
     char timestamp[32];
     formatTimeval(fb->timestamp, timestamp, sizeof(timestamp));
 
+    size_t jpegLength = firstJpegLength(fb->buf, fb->len);
+
     // Boundary and part headers go out as one write.
     int headerLength = snprintf(
       header,
@@ -1068,7 +1176,7 @@ static esp_err_t streamHandler(httpd_req_t *req)
       "Content-Length: %u\r\n"
       "X-Timestamp: %s\r\n"
       "X-Seq: %lu\r\n\r\n",
-      (unsigned int)fb->len,
+      (unsigned int)jpegLength,
       timestamp,
       (unsigned long)nextFrameSeq()
     );
@@ -1077,7 +1185,7 @@ static esp_err_t streamHandler(httpd_req_t *req)
 
     if (result == ESP_OK)
     {
-      result = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+      result = httpd_resp_send_chunk(req, (const char *)fb->buf, jpegLength);
     }
 
     esp_camera_fb_return(fb);
@@ -1126,6 +1234,157 @@ static esp_err_t streamHandler(httpd_req_t *req)
   Serial.println("Stream reader disconnected");
 
   return result;
+}
+
+
+// ================================================================
+// UDP VIDEO
+// ================================================================
+
+static bool udpSubscribed()
+{
+  return udpSubscriberIp != 0 && (uint32_t)(millis() - udpSubscriberSeen) < UDP_SUBSCRIPTION_MS;
+}
+
+static void putU16(uint8_t *out, uint16_t value)
+{
+  out[0] = (uint8_t)(value >> 8);
+  out[1] = (uint8_t)value;
+}
+
+static void putU32(uint8_t *out, uint32_t value)
+{
+  putU16(out, (uint16_t)(value >> 16));
+  putU16(out + 2, (uint16_t)value);
+}
+
+// Sends one datagram, waiting briefly when the WiFi queue is full.
+static bool udpSendPacket(int sock, const struct sockaddr_in &to, const uint8_t *packet, size_t length)
+{
+  for (int attempt = 0; attempt < 40; attempt++)
+  {
+    int sent = sendto(sock, packet, length, 0, (const struct sockaddr *)&to, sizeof(to));
+
+    if (sent == (int)length)
+    {
+      return true;
+    }
+
+    if (errno != ENOMEM && errno != EAGAIN)
+    {
+      return false;
+    }
+
+    vTaskDelay(1);
+  }
+
+  return false;
+}
+
+static void udpStreamTask(void *unused)
+{
+  (void)unused;
+
+  static uint8_t packet[UDP_HEADER_BYTES + UDP_PAYLOAD_BYTES];
+
+  int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  uint32_t windowStart = millis();
+  uint32_t windowFrames = 0;
+
+  for (;;)
+  {
+    if (sock < 0 || !udpSubscribed() || WiFi.status() != WL_CONNECTED)
+    {
+      udpActive = false;
+      udpFpsTenths = 0;
+      windowStart = millis();
+      windowFrames = 0;
+      vTaskDelay(pdMS_TO_TICKS(20));
+      continue;
+    }
+
+    udpActive = true;
+
+    uint32_t frameStart = millis();
+
+    if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(6000)) != pdTRUE)
+    {
+      continue;
+    }
+
+    camera_fb_t *fb = esp_camera_fb_get();
+
+    if (!fb)
+    {
+      xSemaphoreGive(cameraMutex);
+      noteCaptureFailure();
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+
+    captureFailures = 0;
+
+    struct sockaddr_in to = {};
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = udpSubscriberIp;
+    to.sin_port = htons(udpSubscriberPort);
+
+    uint32_t sequence = nextFrameSeq();
+    uint64_t micros = (uint64_t)fb->timestamp.tv_sec * 1000000ULL + (uint64_t)fb->timestamp.tv_usec;
+    size_t jpegLength = firstJpegLength(fb->buf, fb->len);
+    uint16_t count = (uint16_t)((jpegLength + UDP_PAYLOAD_BYTES - 1) / UDP_PAYLOAD_BYTES);
+
+    for (uint16_t index = 0; index < count; index++)
+    {
+      size_t offset = (size_t)index * UDP_PAYLOAD_BYTES;
+      size_t chunk = jpegLength - offset;
+
+      if (chunk > UDP_PAYLOAD_BYTES)
+      {
+        chunk = UDP_PAYLOAD_BYTES;
+      }
+
+      packet[0] = 'P';
+      packet[1] = 'B';
+      packet[2] = 'C';
+      packet[3] = 'V';
+      packet[4] = 1;
+      packet[5] = 0;
+      putU16(packet + 6, index);
+      putU16(packet + 8, count);
+      putU16(packet + 10, (uint16_t)chunk);
+      putU32(packet + 12, sequence);
+      putU32(packet + 16, (uint32_t)jpegLength);
+      putU32(packet + 20, (uint32_t)(micros >> 32));
+      putU32(packet + 24, (uint32_t)micros);
+      memcpy(packet + UDP_HEADER_BYTES, fb->buf + offset, chunk);
+
+      if (!udpSendPacket(sock, to, packet, UDP_HEADER_BYTES + chunk))
+      {
+        // The reader drops an incomplete frame; skip the rest of it.
+        break;
+      }
+    }
+
+    esp_camera_fb_return(fb);
+    xSemaphoreGive(cameraMutex);
+
+    windowFrames++;
+
+    uint32_t windowElapsed = millis() - windowStart;
+
+    if (windowElapsed >= 1000)
+    {
+      udpFpsTenths = (windowFrames * 10000UL) / windowElapsed;
+      windowStart = millis();
+      windowFrames = 0;
+    }
+
+    uint32_t spent = millis() - frameStart;
+    uint32_t interval = udpMinIntervalMs;
+
+    vTaskDelay(pdMS_TO_TICKS(interval > spent ? interval - spent : 1));
+  }
 }
 
 
@@ -1319,7 +1578,7 @@ static void handleDiscovery()
     return;
   }
 
-  char probe[48];
+  char probe[64];
   int length = discoveryUdp.read(probe, sizeof(probe) - 1);
 
   if (length <= 0)
@@ -1328,6 +1587,24 @@ static void handleDiscovery()
   }
 
   probe[length] = '\0';
+
+  if (strncmp(probe, SUBSCRIBE_PROBE, strlen(SUBSCRIBE_PROBE)) == 0)
+  {
+    // Frames go back to the address and port the request came from.
+    const char *fps = strstr(probe, "fps=");
+
+    udpMinIntervalMs = fps ? 1000UL / (uint32_t)constrain(atoi(fps + 4), 1, 60) : 0;
+    udpSubscriberPort = discoveryUdp.remotePort();
+    udpSubscriberIp = (uint32_t)discoveryUdp.remoteIP();
+    udpSubscriberSeen = millis();
+    return;
+  }
+
+  if (strncmp(probe, UNSUBSCRIBE_PROBE, strlen(UNSUBSCRIBE_PROBE)) == 0)
+  {
+    udpSubscriberIp = 0;
+    return;
+  }
 
   if (strncmp(probe, DISCOVERY_PROBE, strlen(DISCOVERY_PROBE)) != 0)
   {
@@ -1531,6 +1808,8 @@ void setup()
   // Started even if WiFi is not up yet; they become reachable when
   // it connects.
   startServers();
+
+  xTaskCreatePinnedToCore(udpStreamTask, "udp_video", 6144, NULL, 5, NULL, 1);
 
 #if ENABLE_OTA
   if (strlen(OTA_PASSWORD) > 0)

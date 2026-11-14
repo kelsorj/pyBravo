@@ -65,6 +65,7 @@ interface. Compare the frame rate before and after any change.
 | Keep settings across restarts | `/control?var=save&val=1` |
 | Back to defaults | `/control?var=reset&val=1` |
 | Full-size still | `/capture?framesize=uxga` (pauses the stream for about a second) |
+| Sensor speed with nothing sent | `/bench?frames=20` (separates the camera from the network) |
 
 ## Build options
 
@@ -77,6 +78,19 @@ Near the top of the sketch:
 | `ENABLE_OTA` | `0` | Accept firmware updates over the network; needs `OTA_PASSWORD` in `secrets.h` and a partition scheme with an update slot |
 | `DEFAULT_FRAMESIZE` | `FRAMESIZE_SVGA` | Stream size until settings are saved |
 | `DEFAULT_QUALITY` | `12` | JPEG quality until settings are saved |
+
+## UDP video
+
+Besides the HTTP stream, the firmware sends frames as UDP datagrams to a reader
+that subscribes, as described in the interface. The benchmark measures both;
+on a slow link UDP has been the faster of the two.
+
+## One frame per frame
+
+The camera driver sometimes hands over a buffer holding several frames back to
+back and reports their combined length. The firmware cuts every frame to the
+first complete picture before sending it, so a frame on the network is always
+one picture. `/bench` reports both sizes (`bytes_avg` and `buffer_bytes_avg`).
 
 ## How it protects itself
 
