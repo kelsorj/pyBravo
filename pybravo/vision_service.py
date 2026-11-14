@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from pybravo.vision import hub_api
 from pybravo.vision.calibration import (
     DeckCalibration,
     draw_roi_overlays,
@@ -20,10 +22,12 @@ from pybravo.vision.calibration import (
     save_reference_image,
 )
 from pybravo.vision.camera import FemtoBoltCamera, StaticImageSource, create_camera_source
+from pybravo.vision.config import load_camera_configs
 from pybravo.vision.detector import (
     capture_depth_baselines_with_diagnostics,
     detect_occupancy,
 )
+from pybravo.vision.hub import CameraHub
 
 logger = logging.getLogger(__name__)
 
@@ -460,7 +464,27 @@ def _verify_scene(expected_scene: dict[str, Any]) -> dict[str, Any]:
 # FastAPI app
 # ---------------------------------------------------------------------------
 
-app = FastAPI(title="PyBravo Vision Service", version="0.2.0")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Run the camera hub for as long as the service is up."""
+    try:
+        configs = load_camera_configs()
+    except (OSError, ValueError) as exc:
+        logger.error("Camera list could not be read, starting with no cameras: %s", exc)
+        configs = []
+    hub = CameraHub(configs)
+    hub_api.set_hub(hub)
+    hub.start()
+    logger.info("Camera hub started with %d camera(s)", len(configs))
+    try:
+        yield
+    finally:
+        hub.stop()
+        hub_api.set_hub(None)
+
+
+app = FastAPI(title="PyBravo Vision Service", version="0.3.0", lifespan=_lifespan)
+app.include_router(hub_api.router)
 
 
 @app.get("/status")
@@ -676,9 +700,56 @@ async def detect() -> dict[str, Any]:
     }
 
 
-def main(host: str = "127.0.0.1", port: int = 8101) -> None:
+def _listen_address() -> tuple[str, int]:
+    """Where to listen: the host and port of ``PYBRAVO_VISION_SERVICE_URL``."""
+    from urllib.parse import urlsplit
+
+    url = urlsplit(os.getenv("PYBRAVO_VISION_SERVICE_URL") or "http://127.0.0.1:8101")
+    return url.hostname or "127.0.0.1", url.port or 8101
+
+
+def _request_camera_access() -> None:
+    """Open each configured USB camera once from the main thread.
+
+    macOS only asks for camera permission when the request comes from a
+    program's main thread, and the cameras are read on worker threads. Asking
+    here makes the permission prompt appear at startup.
+    """
+    import sys
+
+    if sys.platform != "darwin":
+        return
+    try:
+        configs = load_camera_configs()
+    except (OSError, ValueError):
+        return
+    devices = sorted({int(c.options.get("device", 0)) for c in configs if c.kind == "uvc" and c.enabled})
+    if not devices:
+        return
+    try:
+        import cv2
+    except ImportError:
+        return
+    for device in devices:
+        capture = cv2.VideoCapture(device, cv2.CAP_AVFOUNDATION)
+        opened = capture.isOpened()
+        capture.release()
+        if not opened:
+            logger.warning(
+                "USB video device %d could not be opened. Allow camera access for the program that "
+                "started this service, then start it again.", device,
+            )
+
+
+def main(host: str | None = None, port: int | None = None) -> None:
     import uvicorn
-    uvicorn.run(app, host=host, port=port)
+
+    from pybravo.logging_config import configure_logging
+
+    configure_logging()
+    _request_camera_access()
+    default_host, default_port = _listen_address()
+    uvicorn.run(app, host=host or default_host, port=port or default_port)
 
 
 if __name__ == "__main__":  # pragma: no cover

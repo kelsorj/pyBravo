@@ -1,1 +1,1 @@
-"""PyBravo vision subsystem — Femto Bolt camera integration for deck verification."""
+"""PyBravo vision subsystem: cameras, the hub that runs them, and deck verification."""

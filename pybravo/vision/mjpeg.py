@@ -112,6 +112,9 @@ class MjpegReader:
         max_frame_bytes: int = MAX_FRAME_BYTES,
     ) -> None:
         self._stream = stream
+        # read1 returns what has arrived; read would wait for a full chunk,
+        # which holds a finished frame back until the next one fills it.
+        self._read = getattr(stream, "read1", None) or stream.read
         self._marker = (b"--" + boundary) if boundary else None
         self._chunk_size = chunk_size
         self._max_frame_bytes = max_frame_bytes
@@ -131,7 +134,7 @@ class MjpegReader:
         return self._read_by_boundary()
 
     def _fill(self) -> bool:
-        chunk = self._stream.read(self._chunk_size)
+        chunk = self._read(self._chunk_size)
         if not chunk:
             return False
         self._buffer.extend(chunk)

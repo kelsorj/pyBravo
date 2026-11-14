@@ -1,0 +1,30 @@
+# Example camera list. Copy to config/cameras.local.yaml (which is not tracked)
+# and edit, or add cameras from the UI and let it write the file.
+#
+# Every camera needs an id and a kind. Roles say what a camera is for; checks
+# ask for a camera by role, not by id.
+cameras:
+  # A network camera running the firmware in firmware/xiao_esp32s3_cam, or
+  # anything else that meets docs/camera-firmware.md.
+  - id: side
+    kind: mjpeg_http
+    name: Side camera
+    roles: [head_side]
+    url: http://192.168.0.50
+    # transport: udp      # read UDP video instead of the HTTP stream
+
+  # A USB camera the operating system exposes as a video device.
+  - id: top
+    kind: uvc
+    name: Deck camera
+    roles: [deck_overview]
+    device: 0
+    # width: 1920
+    # height: 1080
+    # fps: 10
+
+  # A moving test pattern. Needs no hardware.
+  - id: pattern
+    kind: synthetic
+    name: Test pattern
+    enabled: false
