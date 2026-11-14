@@ -636,8 +636,21 @@ for the error. `GET /api/vision/cameras` reports the same.
 - **A USB camera, "could not be opened".** On macOS, allow camera access for the
   program that started pyBravo and start the vision service again. Otherwise
   check the device number.
-- **A low frame rate.** Run `scripts/camera_benchmark.py` against the camera. It
-  separates what the camera delivers from what the network carries.
+- **A low frame rate.** First compare the rate under the picture with the
+  camera's `fps` in `GET /api/vision/cameras`.
+  - *The page shows about half the camera's rate, and only while an instrument
+    is connected.* The page is getting video through the server's main port
+    instead of its video port. `GET /api/vision/video` should report a port
+    (8001 by default). If it reports `null`, the port could not be opened: the
+    server log says why at startup, and `PYBRAVO_VIDEO_PORT` picks another. If
+    it reports a port, the browser cannot reach it: allow it through the
+    firewall, or forward it alongside the server's port. A page served over
+    https cannot use it at all.
+  - *The camera's own rate is low.* Run `scripts/camera_benchmark.py` against
+    the camera. It separates what the camera delivers from what the network
+    carries. A network camera's rate is set by the size of each picture and the
+    wireless link: a larger `quality` number (a more compressed picture) or a
+    smaller frame size raises it.
 
 ## The UI loads but positions and status never update
 

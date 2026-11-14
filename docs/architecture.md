@@ -130,6 +130,13 @@ layer testable with a mock transport and no hardware.
   on a thread pool of its own, relays live video to browsers
   (`web/vision_relay.py`, `web/vision_routes.py`), and works fine when it is
   absent. Depth-camera deck verification lives in the same service.
+  Live video reaches browsers through `web/video_server.py`: a WebSocket server
+  on its own thread, event loop and port (8001 by default). The main server's
+  event loop also carries instrument status reads, which block it for a few
+  hundred milliseconds at a time while an instrument is connected and idle, so
+  video relayed through that loop stutters. Keeping the two apart works in both
+  directions: the instrument cannot hold up a frame, and video cannot hold up
+  the instrument.
 - **`pybravo/accessories/`** — barcode reader and orbital shaker drivers, with a
   manager handling their lifecycle.
 - **`pybravo/model/`** — the URDF robot model and meshes that the browser renders

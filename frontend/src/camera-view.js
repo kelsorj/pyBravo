@@ -9,6 +9,11 @@
 // server for as long as it is on the page. A few of them could leave Abort
 // and Stop waiting for a free connection.
 //
+// The server offers video on a port of its own, where nothing else it is doing
+// can hold up a frame. The view uses that when it can and the server's main
+// socket when it cannot: an older server, a blocked port, or a page served
+// over https.
+//
 // The view connects only while it is on screen and the tab is in front, so a
 // camera nobody is looking at costs nothing.
 
@@ -41,6 +46,52 @@ export function cameraSocketUrl(apiBase, cameraId) {
     return url.toString();
 }
 
+// The address of the server's separate video socket for one camera, or null
+// when there is none to use. That port speaks plain ws, so an https page
+// cannot use it.
+export function videoSocketUrl(apiBase, port, cameraId) {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    const url = new URL(apiBase);
+    if (url.protocol === 'https:') return null;
+    url.protocol = 'ws:';
+    url.port = String(port);
+    url.pathname = `/vision/${encodeURIComponent(cameraId)}`;
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+}
+
+// Which socket to open: the video port unless it has just failed.
+export function chooseSocket(apiBase, cameraId, videoPort, directFailed) {
+    const direct = directFailed ? null : videoSocketUrl(apiBase, videoPort, cameraId);
+    return { url: direct || cameraSocketUrl(apiBase, cameraId), direct: Boolean(direct) };
+}
+
+const knownVideoPorts = new Map();
+
+// The server's video port, or null. An answer is remembered for the life of
+// the page; a failure to get one is not, so the next connection asks again.
+export async function lookUpVideoPort(apiBase, fetcher = globalThis.fetch) {
+    if (knownVideoPorts.has(apiBase)) return knownVideoPorts.get(apiBase);
+    try {
+        const response = await fetcher(`${apiBase}/api/vision/video`, { cache: 'no-store' });
+        if (!response.ok) {
+            // A server without the route has no video port, and never will.
+            if (response.status === 404 || response.status === 405) knownVideoPorts.set(apiBase, null);
+            return null;
+        }
+        const port = (await response.json()).port;
+        const value = Number.isInteger(port) && port > 0 ? port : null;
+        knownVideoPorts.set(apiBase, value);
+        return value;
+    } catch (error) {
+        return null;
+    }
+}
+
+// How long the video port gets to answer before the main socket is used.
+export const DIRECT_OPEN_TIMEOUT_MS = 3000;
+
 // Frames per second from recent arrival times in milliseconds.
 export function frameRate(arrivals) {
     if (!Array.isArray(arrivals) || arrivals.length < 2) return 0;
@@ -64,6 +115,9 @@ export function createCameraView(container, options = {}) {
     let onScreen = true;
     let socket = null;
     let retryTimer = null;
+    let openTimer = null;
+    let lookingUp = false;
+    let directFailed = false;
     let attempt = 0;
     let shownUrl = null;
     let pendingUrl = null;
@@ -102,6 +156,8 @@ export function createCameraView(container, options = {}) {
     function disconnect() {
         clearTimeout(retryTimer);
         retryTimer = null;
+        clearTimeout(openTimer);
+        openTimer = null;
         const current = socket;
         socket = null;
         if (current) {
@@ -113,11 +169,33 @@ export function createCameraView(container, options = {}) {
     }
 
     function connect() {
-        if (!wanted || !onScreen || !cameraId || socket) return;
+        if (!wanted || !onScreen || !cameraId || socket || lookingUp) return;
         setStatus('Connecting…');
-        const current = new WebSocket(cameraSocketUrl(apiBase, cameraId));
+        lookingUp = true;
+        lookUpVideoPort(apiBase).then((videoPort) => {
+            lookingUp = false;
+            // Whatever changed while the answer was on its way is read here.
+            if (wanted && onScreen && cameraId && !socket) open(videoPort);
+        });
+    }
+
+    function open(videoPort) {
+        const choice = chooseSocket(apiBase, cameraId, videoPort, directFailed);
+        const current = new WebSocket(choice.url);
         current.binaryType = 'arraybuffer';
         socket = current;
+        let opened = false;
+        if (choice.direct) {
+            // A blocked port can leave the attempt hanging for a long time.
+            openTimer = setTimeout(() => {
+                if (!opened) current.close();
+            }, DIRECT_OPEN_TIMEOUT_MS);
+        }
+        current.onopen = () => {
+            opened = true;
+            clearTimeout(openTimer);
+            openTimer = null;
+        };
         current.onmessage = (event) => {
             const frame = parseFrameMessage(event.data);
             if (!frame) return;
@@ -128,7 +206,17 @@ export function createCameraView(container, options = {}) {
         current.onclose = () => {
             if (socket !== current) return;
             socket = null;
+            clearTimeout(openTimer);
+            openTimer = null;
             arrivals = [];
+            if (choice.direct && !opened) {
+                // The video port did not answer: use the main socket, at once.
+                directFailed = true;
+                connect();
+                return;
+            }
+            // The server itself went away. When it is back, try its video port again.
+            directFailed = false;
             if (!wanted || !onScreen) return;
             setStatus('No picture. Trying again…');
             retryTimer = setTimeout(connect, nextReconnectDelay(attempt));
@@ -191,5 +279,7 @@ export function createCameraView(container, options = {}) {
 
 // Pages that are not modules reach the view through this.
 if (typeof window !== 'undefined') {
-    window.PyBravoCameraView = { createCameraView, parseFrameMessage, nextReconnectDelay, cameraSocketUrl };
+    window.PyBravoCameraView = {
+        createCameraView, parseFrameMessage, nextReconnectDelay, cameraSocketUrl, videoSocketUrl,
+    };
 }

@@ -853,6 +853,7 @@ running or the camera has no frame.
 | POST `/api/vision/cameras` | Add or replace a camera. The body is one camera entry, as in `config/cameras.example.yaml` |
 | DELETE `/api/vision/cameras/{id}` | Remove a camera |
 | POST `/api/vision/cameras/reload` | Read the camera list from disk again |
+| GET `/api/vision/video` | `{"port": 8001, "path": "/vision/{camera_id}"}`: where pages get live video. `port` is `null` when the separate video port is off or could not be opened |
 
 A frame response carries `X-Frame-Seq`, `X-Captured-At` and `X-Received-At` (host clock, seconds),
 and `X-Frame-Offset-Ms` when `at` was given: how far the returned frame is from the moment asked for.
@@ -863,6 +864,20 @@ Live frames for one camera. Each binary message is 8 bytes of capture time (a bi
 host clock, seconds), 4 bytes of frame number (big-endian unsigned), then one JPEG. A viewer that
 falls behind is sent the newest frame, not a backlog. The UI uses this rather than the stream route
 because each stream held open in a page occupies one of the browser's few connections to the server.
+
+This socket shares the main server's event loop with everything else the server does. While an
+instrument is connected and idle, its status read holds that loop for a few hundred milliseconds
+several times a second, and video through this socket loses about half its frames. Pages therefore
+prefer the video port below and use this socket only when they cannot reach it.
+
+### WebSocket `ws://<host>:<video port>/vision/{id}`
+
+The same frame messages, served from a thread and a port of the server's own so that nothing else
+the server is doing can hold up a frame. The port is the one after the server's (8001 by default);
+`GET /api/vision/video` reports it and `PYBRAVO_VIDEO_PORT` changes it. The socket only sends. It
+refuses a browser page that was not served from the same host (`403`), an address that is not a
+camera's, and any viewer while vision is disabled (`404`). It speaks plain `ws`, so a page served
+over https uses `/ws/vision/{id}` instead.
 
 ---
 

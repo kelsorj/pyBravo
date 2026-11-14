@@ -125,3 +125,21 @@ def test_camera_routes_are_in_the_api_schema_under_vision():
     assert paths["/api/vision/cameras"]["get"]["summary"] == "List cameras and their status"
     assert "/api/vision/cameras/{camera_id}/frame" in paths
     assert "/api/vision/cameras/{camera_id}/stream" not in paths      # endless responses are left out
+
+
+def test_video_port_follows_the_server_port_unless_told_otherwise(monkeypatch):
+    monkeypatch.delenv("PYBRAVO_VIDEO_PORT", raising=False)
+    assert server._video_port(8000) == 8001
+    assert server._video_port(65535) is None
+    monkeypatch.setenv("PYBRAVO_VIDEO_PORT", "9100")
+    assert server._video_port(8000) == 9100
+    for off in ("0", "off", "OFF", "none"):
+        monkeypatch.setenv("PYBRAVO_VIDEO_PORT", off)
+        assert server._video_port(8000) is None
+    for wrong in ("video", "70000", "-4"):
+        monkeypatch.setenv("PYBRAVO_VIDEO_PORT", wrong)
+        assert server._video_port(8000) == 8001
+
+
+def test_video_address_route_is_in_the_api_schema():
+    assert "/api/vision/video" in server.app.openapi()["paths"]

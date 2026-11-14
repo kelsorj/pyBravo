@@ -97,6 +97,11 @@ class RelayRegistry:
     def __init__(self) -> None:
         self._relays: dict[str, CameraRelay] = {}
 
+    @property
+    def subscribers(self) -> int:
+        """Readers across every camera."""
+        return sum(relay.subscribers for relay in list(self._relays.values()))
+
     def relay(self, service_url: str, camera_id: str) -> CameraRelay:
         url = camera_socket_url(service_url, camera_id)
         relay = self._relays.get(url)

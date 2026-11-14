@@ -88,6 +88,55 @@ def test_socket_address_follows_the_server_address():
     ]
 
 
+def test_video_port_address_is_plain_ws_on_the_same_host_and_unavailable_over_https():
+    assert _view("[view.videoSocketUrl('http://bravo.local:8000/x?y=1', 8001, 'side'),"
+                 " view.videoSocketUrl('http://192.168.1.5:8000', 9100, 'deck cam'),"
+                 " view.videoSocketUrl('https://lab.example', 8001, 'side'),"
+                 " view.videoSocketUrl('http://bravo.local:8000', null, 'side'),"
+                 " view.videoSocketUrl('http://bravo.local:8000', '8001', 'side'),"
+                 " view.videoSocketUrl('http://bravo.local:8000', 0, 'side')]") == [
+        "ws://bravo.local:8001/vision/side",
+        "ws://192.168.1.5:9100/vision/deck%20cam",
+        None, None, None, None,
+    ]
+
+
+def test_view_uses_the_video_port_until_it_fails_then_the_main_socket():
+    assert _view("[view.chooseSocket('http://bravo.local:8000', 'side', 8001, false),"
+                 " view.chooseSocket('http://bravo.local:8000', 'side', 8001, true),"
+                 " view.chooseSocket('http://bravo.local:8000', 'side', null, false),"
+                 " view.chooseSocket('https://lab.example', 'side', 8001, false)]") == [
+        {"url": "ws://bravo.local:8001/vision/side", "direct": True},
+        {"url": "ws://bravo.local:8000/ws/vision/side", "direct": False},
+        {"url": "ws://bravo.local:8000/ws/vision/side", "direct": False},
+        {"url": "wss://lab.example/ws/vision/side", "direct": False},
+    ]
+
+
+def test_video_port_is_asked_for_once_and_a_failed_ask_is_repeated():
+    result = _view("""await (async () => {
+        const calls = [];
+        const answer = (status, body) => async (url) => {
+            calls.push(url);
+            return { ok: status === 200, status, json: async () => body };
+        };
+        const down = async (url) => { calls.push(url); throw new Error('unreachable'); };
+        const out = [];
+        out.push(await view.lookUpVideoPort('http://a:8000', down));                    // server away: ask again later
+        out.push(await view.lookUpVideoPort('http://a:8000', answer(503, {})));         // busy: ask again later
+        out.push(await view.lookUpVideoPort('http://a:8000', answer(200, {port: 8001})));
+        out.push(await view.lookUpVideoPort('http://a:8000', down));                    // remembered
+        out.push(await view.lookUpVideoPort('http://old:8000', answer(404, {})));       // a server without the route
+        out.push(await view.lookUpVideoPort('http://old:8000', answer(200, {port: 8001})));
+        out.push(await view.lookUpVideoPort('http://off:8000', answer(200, {port: null})));
+        return { out, calls };
+    })()""")
+    assert result["out"] == [None, None, 8001, 8001, None, None, None]
+    assert result["calls"] == ["http://a:8000/api/vision/video"] * 3 + [
+        "http://old:8000/api/vision/video", "http://off:8000/api/vision/video",
+    ]
+
+
 def test_status_line_reports_rate_and_delay_and_hides_a_meaningless_delay():
     assert _view("[view.frameRate([0, 100, 200, 300]), view.frameRate([5]), view.frameRate([7, 7])]") == [10, 0, 0]
     assert _view("[view.describeLive(17.4, 96.2), view.describeLive(4.25, 150),"

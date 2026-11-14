@@ -67,6 +67,7 @@ from pybravo.types import Axis, HeadType, SpeedLevel, safe_home_order
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
 from pybravo.web import vision_routes
 from pybravo.web.middleware import RequestLoggingMiddleware
+from pybravo.web.video_server import VideoServer
 from pybravo.web.vision_relay import open_http_stream
 
 # `python -m pybravo.web.server` executes this module as __main__. Protocol
@@ -735,9 +736,16 @@ app = FastAPI(
 
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(protocol_api.router)
+# Live video is served from a thread and port of its own: instrument status
+# reads run on this server's event loop and would otherwise hold frames up.
+_video_server = VideoServer(
+    enabled=lambda: _vision_enabled(),
+    service_url=lambda: _vision_client().base_url,
+)
 app.include_router(vision_routes.build_camera_router(
     require_enabled=lambda: _require_vision_enabled(),
     client=lambda: _vision_client(),
+    video_port=lambda: _video_server.port,
 ))
 app.add_middleware(
     CORSMiddleware,
@@ -5211,6 +5219,27 @@ def _read_active_profile(profile_dir: Path) -> str | None:
     return None
 
 
+def _video_port(server_port: int) -> int | None:
+    """The port for live video: ``PYBRAVO_VIDEO_PORT``, else the one after the server's.
+
+    ``0`` or ``off`` turns the separate video port off; pages then get video
+    through this server's own socket.
+    """
+    raw = os.environ.get("PYBRAVO_VIDEO_PORT", "").strip().lower()
+    if not raw:
+        return server_port + 1 if 0 < server_port < 65535 else None
+    if raw in {"0", "off", "none", "false"}:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        port = -1
+    if not 0 < port <= 65535:
+        logger.warning("PYBRAVO_VIDEO_PORT=%r is not a port; using %d", raw, server_port + 1)
+        return server_port + 1
+    return port
+
+
 def run_server(
     bravo: Bravo | None = None,
     host: str = "0.0.0.0",
@@ -5299,7 +5328,14 @@ def run_server(
                 headers=NO_CACHE_HEADERS,
             )
 
-    uvicorn.run(app, host=host, port=port, log_config=None)
+    video_port = _video_port(port)
+    if video_port is not None and not _video_server.start(host, video_port):
+        logger.warning("Live video will be relayed through the main server instead, and may stutter "
+                       "while the instrument is connected")
+    try:
+        uvicorn.run(app, host=host, port=port, log_config=None)
+    finally:
+        _video_server.stop()
 
 
 if __name__ == "__main__":

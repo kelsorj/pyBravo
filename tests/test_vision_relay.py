@@ -2,12 +2,15 @@
 
 import asyncio
 import io
+import socket
 import threading
 import time
 
 import pytest
 import uvicorn
+import websockets
 from fastapi import FastAPI, HTTPException
+from websockets.exceptions import InvalidStatus
 
 from pybravo.vision import hub_api
 from pybravo.vision.config import CameraConfig
@@ -17,6 +20,7 @@ from pybravo.vision.mjpeg import MjpegReader, boundary_from_content_type
 from pybravo.vision.sources.base import CameraSource
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
 from pybravo.web import vision_routes
+from pybravo.web.video_server import VideoServer, camera_id_from_path, origin_allowed
 from pybravo.web.vision_relay import (
     CameraRelay,
     RelayRegistry,
@@ -63,13 +67,14 @@ def vision_service():
     hub_api.set_hub(None)
 
 
-def _endpoints(service_url, enabled=True):
+def _endpoints(service_url, enabled=True, video_port=None):
     def require_enabled():
         if not enabled:
             raise HTTPException(status_code=404, detail="Vision feature is disabled in the active profile")
 
     router = vision_routes.build_camera_router(require_enabled=require_enabled,
-                                               client=lambda: VisionServiceClient(service_url))
+                                               client=lambda: VisionServiceClient(service_url),
+                                               video_port=lambda: video_port)
     return {(route.path, tuple(sorted(getattr(route, "methods", None) or ["WS"]))): route.endpoint
             for route in router.routes}
 
@@ -249,3 +254,123 @@ def test_client_error_carries_the_service_status_code(vision_service):
     with pytest.raises(VisionServiceError) as error:
         VisionServiceClient(vision_service).request_raw("/cameras/nope/frame")
     assert error.value.status_code == 404
+
+
+# -- The separate video server ------------------------------------------------
+
+
+@pytest.fixture
+def video_server(vision_service):
+    """The video server on a loopback port, relaying from the fixture service."""
+    state = {"enabled": True}
+    server = VideoServer(enabled=lambda: state["enabled"], service_url=lambda: vision_service)
+    assert server.start("127.0.0.1", 0)
+    server.state = state
+    yield server
+    server.stop()
+
+
+def test_video_paths_name_one_camera_and_nothing_else():
+    assert camera_id_from_path("/vision/side") == "side"
+    assert camera_id_from_path("/vision/deck-cam_2?fps=5") == "deck-cam_2"
+    for path in ("/", "/vision/", "/vision/Side", "/vision/a/b", "/vision/../x", "/ws/vision/side",
+                 "/vision/" + "a" * 33):
+        assert camera_id_from_path(path) is None, path
+
+
+def test_only_pages_from_the_same_machine_may_watch():
+    assert origin_allowed(None, "bravo.local:8001")                             # not a browser page
+    assert origin_allowed("http://bravo.local:8000", "bravo.local:8001")        # the control panel
+    assert origin_allowed("http://192.168.1.5:8000", "192.168.1.5:8001")
+    assert origin_allowed("http://[::1]:8000", "[::1]:8001")
+    assert not origin_allowed("https://elsewhere.example", "localhost:8001")    # some other site's page
+    assert not origin_allowed("http://localhost.elsewhere.example", "localhost:8001")
+    assert not origin_allowed("null", "localhost:8001")                         # a sandboxed or file page
+    assert not origin_allowed("http://localhost:8000", None)
+
+
+def test_video_keeps_flowing_while_the_main_thread_is_stalled(video_server):
+    """The reason this server exists: an instrument read on the main thread must not cost frames."""
+    arrivals = []
+
+    def watch():
+        async def run():
+            async with websockets.connect(f"ws://127.0.0.1:{video_server.port}/vision/side", max_size=None) as viewer:
+                end = time.monotonic() + 1.2
+                while time.monotonic() < end:
+                    message = await asyncio.wait_for(viewer.recv(), 2)
+                    arrivals.append((time.monotonic(), unpack_frame_message(message)[1]))
+        asyncio.run(run())
+
+    viewer = threading.Thread(target=watch)
+    viewer.start()
+    while viewer.is_alive():
+        time.sleep(0.3)  # a blocking read, as the status read is
+    viewer.join()
+
+    assert len(arrivals) > 20
+    gaps = [later[0] - earlier[0] for earlier, later in zip(arrivals, arrivals[1:], strict=False)]
+    assert max(gaps) < 0.25, f"video stalled for {max(gaps):.2f} s"
+    assert [seq for _, seq in arrivals] == sorted(seq for _, seq in arrivals)
+
+
+async def test_video_server_sends_the_same_messages_as_the_main_socket(video_server):
+    address = f"ws://127.0.0.1:{video_server.port}/vision/side"
+    async with websockets.connect(address, max_size=None, origin="http://127.0.0.1:8000") as viewer:
+        first = unpack_frame_message(await asyncio.wait_for(viewer.recv(), 3))
+        second = unpack_frame_message(await asyncio.wait_for(viewer.recv(), 3))
+    assert second[1] > first[1] and first[0] > 0
+    assert frame_seq(first[2]) == first[1]
+
+
+async def test_video_server_refuses_other_sites_wrong_addresses_and_a_disabled_feature(video_server):
+    base = f"ws://127.0.0.1:{video_server.port}"
+
+    async def status(path, **options):
+        with pytest.raises(InvalidStatus) as refused:
+            async with websockets.connect(base + path, **options):
+                pass
+        return refused.value.response.status_code
+
+    assert await status("/vision/side", origin="https://elsewhere.example") == 403
+    assert await status("/cameras") == 404
+    assert await status("/vision/Not_A_Camera") == 404
+    video_server.state["enabled"] = False
+    assert await status("/vision/side") == 404
+
+
+async def test_video_server_lets_go_of_the_camera_when_the_viewer_leaves(video_server):
+    async with websockets.connect(f"ws://127.0.0.1:{video_server.port}/vision/side", max_size=None) as viewer:
+        await asyncio.wait_for(viewer.recv(), 3)
+        assert video_server.viewers == 1
+    deadline = time.monotonic() + 3
+    while video_server.viewers and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert video_server.viewers == 0
+
+
+def test_video_server_reports_a_port_it_cannot_have_and_stops_cleanly(vision_service):
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen(1)
+    try:
+        server = VideoServer(enabled=lambda: True, service_url=lambda: vision_service)
+        assert server.start("127.0.0.1", taken.getsockname()[1]) is False
+        assert server.port is None
+    finally:
+        taken.close()
+
+    server = VideoServer(enabled=lambda: True, service_url=lambda: vision_service)
+    assert server.start("127.0.0.1", 0) and server.port
+    server.stop()
+    assert server.port is None
+    assert not [thread for thread in threading.enumerate() if thread.name == "camera-video"]
+    server.stop()  # stopping twice is harmless
+
+
+async def test_video_address_route_says_where_pages_get_video(vision_service):
+    key = ("/api/vision/video", ("GET",))
+    assert await _endpoints(vision_service, video_port=8001)[key]() == {"port": 8001, "path": "/vision/{camera_id}"}
+    assert (await _endpoints(vision_service)[key]())["port"] is None
+    # Answered even with vision off, so a page never mistakes "off" for "no such port".
+    assert (await _endpoints(vision_service, enabled=False, video_port=8001)[key]())["port"] == 8001

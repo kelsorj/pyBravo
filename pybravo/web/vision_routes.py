@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from pybravo.vision.frames import unpack_frame_message
 from pybravo.vision.mjpeg import format_part
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
+from pybravo.web.video_server import VIDEO_PATH
 from pybravo.web.vision_relay import RelayRegistry
 
 logger = logging.getLogger(__name__)
@@ -61,14 +62,27 @@ class CameraDiscoverRequest(BaseModel):
     timeout_s: float = 1.5
 
 
-def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[[], VisionServiceClient]) -> APIRouter:
+def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[[], VisionServiceClient],
+                        video_port: Callable[[], int | None] = lambda: None) -> APIRouter:
     """Routes under ``/api/vision/cameras`` and ``/ws/vision``.
 
     ``require_enabled`` raises 404 when the active profile has vision off;
-    ``client`` returns a client for the configured vision service.
+    ``client`` returns a client for the configured vision service;
+    ``video_port`` returns the port of the separate video server, if one runs.
     """
     router = APIRouter()
     meta = {"tags": ["Vision"]}
+
+    @router.get("/api/vision/video", summary="Where pages get live video", **meta)
+    async def video_address() -> dict:
+        """The port of the separate video server, or null when pages should use ``/ws/vision``.
+
+        Video has a port of its own so that nothing this server is busy with
+        can hold up a frame. The socket there is ``ws://<host>:<port>/vision/<camera id>``
+        and carries the same messages as ``/ws/vision/<camera id>``. It refuses
+        viewers while the active profile has vision off.
+        """
+        return {"port": video_port(), "path": VIDEO_PATH}
 
     async def _json(path: str, *, method: str = "GET", payload: dict | None = None, timeout: float = 5.0) -> dict:
         require_enabled()
