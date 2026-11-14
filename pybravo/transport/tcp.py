@@ -8,11 +8,21 @@ import socket
 import time
 
 from pybravo.logging_config import TRACE
+from pybravo.transport.adapters import bind_to_adapter, candidate_adapters, remember_adapter
 from pybravo.transport.base import Transport
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 10000  # typical Bravo TCP port
+
+# When the connect timeout is shared between several adapters, no single
+# attempt gets less than this. An instrument on a local link answers in
+# milliseconds; this leaves room for one retransmitted SYN.
+_MIN_ATTEMPT_TIMEOUT_S = 2.0
+
+
+def _create_socket() -> socket.socket:
+    return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
 class TCPTransport(Transport):
@@ -28,12 +38,58 @@ class TCPTransport(Transport):
         if self._socket:
             return
         logger.info("Connecting via TCP: %s:%d", self._address, self._port)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(self._connect_timeout)
-        sock.connect((self._address, self._port))
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._socket = sock
+        adapters = candidate_adapters(self._address, self._port)
+        if len(adapters) < 2:
+            # The usual case: at most one adapter is on the instrument's
+            # subnet, so the operating system's route is unambiguous.
+            self._socket = self._open(None, self._connect_timeout)
+        else:
+            self._socket = self._open_through_one_of(adapters)
         logger.info("TCP connection established: %s:%d", self._address, self._port)
+
+    def _open_through_one_of(self, adapters: list[dict]) -> socket.socket:
+        """Connect when several adapters share the instrument's subnet.
+
+        The operating system cannot tell which of them the instrument is on,
+        so each is tried in turn with the socket bound to it. The connect
+        timeout is shared between the attempts rather than multiplied.
+        """
+        attempt_timeout = max(self._connect_timeout / len(adapters), _MIN_ATTEMPT_TIMEOUT_S)
+        last_error: OSError | None = None
+        for adapter in adapters:
+            try:
+                sock = self._open(adapter, attempt_timeout)
+            except OSError as exc:
+                last_error = exc
+                logger.warning(
+                    "No TCP connection to %s:%d through adapter %s (%s): %s",
+                    self._address, self._port, adapter.get("name"), adapter["ip"], exc,
+                )
+                continue
+            remember_adapter(self._address, adapter["ip"])
+            logger.info(
+                "Reached %s:%d through adapter %s (%s)",
+                self._address, self._port, adapter.get("name"), adapter["ip"],
+            )
+            return sock
+        assert last_error is not None
+        raise last_error
+
+    def _open(self, adapter: dict | None, timeout: float) -> socket.socket:
+        sock = _create_socket()
+        try:
+            sock.settimeout(timeout)
+            if adapter is not None:
+                bind_to_adapter(sock, adapter)
+            sock.connect((self._address, self._port))
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # Sends use the socket's own timeout, so restore the configured
+            # one after a shortened per-adapter attempt.
+            sock.settimeout(self._connect_timeout)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
 
     def disconnect(self) -> None:
         if self._socket:

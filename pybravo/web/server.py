@@ -61,6 +61,8 @@ from pybravo.tips import (
     patch_tip_definition,
     serialize_tip_options_for_head,
 )
+from pybravo.transport.adapters import enumerate_ipv4_adapters as _enumerate_adapters
+from pybravo.transport.adapters import remember_adapter
 from pybravo.types import Axis, HeadType, SpeedLevel, safe_home_order
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
 from pybravo.web.middleware import RequestLoggingMiddleware
@@ -4626,107 +4628,6 @@ _MAX_SUBNET_PREFIX = 22        # don't scan subnets larger than /22
 _PREFERRED_SCAN_NETWORK = ipaddress.IPv4Network("192.168.0.0/24")
 
 
-def _enumerate_adapters() -> list[dict]:
-    """Enumerate network interfaces with IPv4 addresses and netmasks.
-
-    Uses ``ipconfig`` on Windows, ``ifconfig`` on macOS/Linux.
-    Falls back to ``socket.getaddrinfo`` if both fail.
-    """
-    adapters: list[dict] = []
-
-    if os.name == "nt":
-        # Windows: parse ipconfig output
-        try:
-            result = subprocess.run(
-                ["ipconfig"], capture_output=True, text=True, timeout=5,
-            )
-            current_iface: str | None = None
-            current_ip: str | None = None
-            current_mask: str | None = None
-            for line in result.stdout.split("\n"):
-                stripped = line.strip()
-                # New adapter section (not indented, ends with colon)
-                if line and not line[0].isspace() and ":" in line:
-                    if current_iface and current_ip and current_mask:
-                        adapters.append({
-                            "name": current_iface,
-                            "ip": current_ip,
-                            "netmask": current_mask,
-                        })
-                    current_iface = line.split(":")[0].strip()
-                    current_ip = None
-                    current_mask = None
-                m = re.search(r"IPv4 Address[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", stripped)
-                if m:
-                    ip = m.group(1)
-                    if not ip.startswith("127."):
-                        current_ip = ip
-                m = re.search(r"Subnet Mask[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", stripped)
-                if m:
-                    current_mask = m.group(1)
-            if current_iface and current_ip and current_mask:
-                adapters.append({
-                    "name": current_iface,
-                    "ip": current_ip,
-                    "netmask": current_mask,
-                })
-        except Exception:
-            pass
-    else:
-        # macOS/Linux: parse ifconfig output
-        try:
-            result = subprocess.run(
-                ["ifconfig"], capture_output=True, text=True, timeout=5,
-            )
-            current_iface = None
-            for line in result.stdout.split("\n"):
-                m = re.match(r"^(\w+):", line)
-                if m:
-                    current_iface = m.group(1)
-                m = re.match(
-                    r"\s+inet\s+(\d+\.\d+\.\d+\.\d+)"
-                    r"\s+netmask\s+(0x[0-9a-fA-F]+|\d+\.\d+\.\d+\.\d+)",
-                    line,
-                )
-                if m and current_iface:
-                    ip = m.group(1)
-                    if ip.startswith("127."):
-                        continue
-                    netmask_raw = m.group(2)
-                    if netmask_raw.startswith("0x"):
-                        nm = int(netmask_raw, 16)
-                        netmask = (
-                            f"{(nm >> 24) & 0xFF}."
-                            f"{(nm >> 16) & 0xFF}."
-                            f"{(nm >> 8) & 0xFF}."
-                            f"{nm & 0xFF}"
-                        )
-                    else:
-                        netmask = netmask_raw
-                    adapters.append({"name": current_iface, "ip": ip, "netmask": netmask})
-        except Exception:
-            pass
-
-    # Fallback: socket.getaddrinfo
-    if not adapters:
-        try:
-            hostname = socket.gethostname()
-            all_ips = socket.getaddrinfo(hostname, None, socket.AF_INET)
-            seen: set[str] = set()
-            for info in all_ips:
-                ip = info[4][0]
-                if ip not in seen and not ip.startswith("127."):
-                    seen.add(ip)
-                    adapters.append({"name": hostname, "ip": ip, "netmask": "255.255.255.0"})
-        except Exception:
-            pass
-
-    if not adapters:
-        adapters.append({"name": "localhost", "ip": "127.0.0.1", "netmask": "255.255.255.0"})
-
-    return adapters
-
-
 def _recv_exact_raw(
     sock: socket.socket, n: int, deadline: float | None = None
 ) -> bytes | None:
@@ -4843,6 +4744,9 @@ def _discover_bionet_devices(adapters: list[dict], adapter_ip: str | None) -> li
                 parsed = _parse_bionet_reply(payload, src_ip)
                 if parsed:
                     parsed["mac_address"] = _get_mac_from_arp(src_ip)
+                    # The reply arrived on this adapter, so a later connect
+                    # tries it first when several share the subnet.
+                    remember_adapter(src_ip, adapter["ip"])
                     devices_by_ip[src_ip] = parsed
         except OSError as exc:
             logger.debug("BioNet discovery failed on adapter %s: %s", adapter["ip"], exc)

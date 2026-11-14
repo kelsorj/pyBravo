@@ -329,6 +329,22 @@ in [hardware setup](hardware-setup.md).
 accept a single client. If another copy of pyBravo (or any other client) is
 connected, the second connection fails. Make sure only one server is running.
 
+**Cause 7 — two adapters on the instrument's subnet.** If the computer has two
+network adapters on the same subnet (for example a site LAN and a second adapter
+cabled straight to the instrument), the operating system cannot tell which one
+the instrument is on. Discovery probes each adapter separately, so it finds the
+instrument either way. The connection then tries each adapter on that subnet in
+turn, sharing the connect timeout between them, and logs which one worked:
+
+```
+No TCP connection to 192.168.0.8:7613 through adapter en0 (192.168.0.20): timed out
+Reached 192.168.0.8:7613 through adapter en5 (192.168.0.2)
+```
+
+If every adapter fails, check for a manually added host route or static ARP
+entry for the instrument's address. Either one overrides this and can point the
+connection at the wrong adapter or the wrong hardware address; remove it.
+
 ---
 
 ## The robot connects but will not move
