@@ -41,7 +41,7 @@ Or open `xiao_esp32s3_cam.ino` in the Arduino IDE, choose the same board and
 PSRAM setting, and upload.
 
 The serial monitor at 115200 baud prints the camera's name, address and signal
-strength once it joins the network.
+strength once it joins the network. Opening the serial port restarts this board.
 
 ## Check it
 
@@ -82,8 +82,10 @@ Near the top of the sketch:
 ## UDP video
 
 Besides the HTTP stream, the firmware sends frames as UDP datagrams to a reader
-that subscribes, as described in the interface. The benchmark measures both;
-on a slow link UDP has been the faster of the two.
+that subscribes, as described in the interface. Which is faster depends on the
+link and the frame size. In testing, UDP reached a higher rate at large frame
+sizes but lost more frames, and the HTTP stream was steadier at small ones. The
+benchmark measures both on your link.
 
 ## One frame per frame
 
@@ -94,6 +96,9 @@ one picture. `/bench` reports both sizes (`bytes_avg` and `buffer_bytes_avg`).
 
 ## How it protects itself
 
+- Status messages on the USB serial port never wait for a reader. With the
+  cable plugged in and no serial monitor open, waiting had delayed startup by
+  most of a minute and each stream by about four seconds.
 - A stream reader that vanished is dropped after three seconds of failed sends.
 - The camera restarts if the sensor stops delivering frames, or if WiFi stays
   down for ten minutes.

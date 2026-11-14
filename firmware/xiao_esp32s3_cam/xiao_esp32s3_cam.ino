@@ -1744,6 +1744,15 @@ static void handleWiFi()
 void setup()
 {
   Serial.begin(115200);
+
+#if ARDUINO_USB_CDC_ON_BOOT
+  // On the board's own USB port a status message waits for a reader.
+  // With the cable plugged in and no serial monitor open, that wait
+  // was holding up every message: about four seconds before a stream
+  // started and most of a minute at startup. Drop the message instead.
+  Serial.setTxTimeoutMs(0);
+#endif
+
   delay(1000);
 
   Serial.println();
