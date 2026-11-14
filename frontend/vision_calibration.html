@@ -325,7 +325,7 @@
 <body>
   <div class="page">
     <h1>Vision Calibration</h1>
-    <p class="lead">Fixed-side Femto Bolt setup for deck verification. This page should guide the operator from enablement, to calibration, to verification.</p>
+    <p class="lead">Cameras, and the depth-camera setup for deck verification: enablement, calibration, then verification.</p>
 
     <div class="state-banner">
       <div class="state-title">Current State</div>
@@ -405,8 +405,18 @@
 
       <div class="stack">
         <div class="card">
+          <h2>Cameras</h2>
+          <p>Every camera pyBravo is running, live. Add or find cameras in the control panel's Config tab. The depth-camera preview below is separate and is what deck verification uses.</p>
+          <div class="actions">
+            <button id="btn-cameras-refresh" class="secondary">Refresh Cameras</button>
+          </div>
+          <div id="cameras-note" class="preview-label"></div>
+          <div id="cameras-grid" class="preview-grid"></div>
+        </div>
+
+        <div class="card">
           <h2>Live Preview</h2>
-          <p>Use this to confirm the camera sees the deck. RGB and colorized depth are shown side by side.</p>
+          <p>Use this to confirm the depth camera sees the deck. RGB and colorized depth are shown side by side. With no depth camera attached this shows the saved reference picture, not a live one.</p>
           <div class="actions">
             <button id="btn-refresh-preview" class="secondary">Refresh Preview</button>
           </div>
@@ -465,6 +475,7 @@
     </div>
   </div>
 
+  <script type="module" src="/static/src/camera-view.js?v=1"></script>
   <script>
     const uiState = {
       featureEnabled: false,
@@ -476,6 +487,59 @@
     };
     let latestPreviewUrls = { rgb: null, depth: null };
     let liveDetectTimer = null;
+
+    // ---- Cameras: one live tile per camera the hub is running ----
+
+    const cameraViews = new Map();
+
+    // The heading over one camera's picture.
+    function cameraTileTitle(camera) {
+      const name = camera.name || camera.id;
+      const roles = (camera.roles || []).length ? ` · ${camera.roles.join(', ')}` : '';
+      if (camera.enabled === false) return `${name}${roles} · switched off`;
+      if (!camera.connected) return `${name}${roles} · no picture${camera.last_error ? ': ' + camera.last_error : ''}`;
+      return `${name}${roles}`;
+    }
+
+    async function refreshCameras() {
+      const grid = document.getElementById('cameras-grid');
+      const note = document.getElementById('cameras-note');
+      let cameras = [];
+      try {
+        cameras = (await api('/api/vision/cameras')).cameras || [];
+        note.textContent = cameras.length ? '' : 'No cameras yet. Add one from the control panel: Config tab, Find cameras.';
+      } catch (error) {
+        note.textContent = `Cameras unavailable: ${error.message}`;
+      }
+      const ids = cameras.map((camera) => `${camera.id}:${camera.enabled !== false}`).join(',');
+      if (grid.dataset.cameras !== ids) {
+        cameraViews.forEach((view) => view.dispose());
+        cameraViews.clear();
+        grid.replaceChildren();
+        grid.dataset.cameras = ids;
+        for (const camera of cameras) {
+          const tile = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'preview-label';
+          title.dataset.cameraTitle = camera.id;
+          const picture = document.createElement('div');
+          tile.append(title, picture);
+          grid.append(tile);
+          if (camera.enabled !== false && window.PyBravoCameraView) {
+            const view = window.PyBravoCameraView.createCameraView(picture, {
+              cameraId: camera.id,
+              apiBase: window.location.origin,
+            });
+            view.start();
+            cameraViews.set(camera.id, view);
+          }
+        }
+      }
+      for (const camera of cameras) {
+        const title = grid.querySelector(`[data-camera-title="${CSS.escape(camera.id)}"]`);
+        if (title) title.textContent = cameraTileTitle(camera);
+      }
+    }
 
     async function api(path, method = 'GET', body = null) {
       const options = { method, headers: { 'Accept': 'application/json' } };
@@ -798,6 +862,7 @@
     document.getElementById('btn-edit-one-roi').addEventListener('click', editOneRoi);
     document.getElementById('btn-verify-deck').addEventListener('click', verifyDeck);
     document.getElementById('btn-refresh-preview').addEventListener('click', loadPreview);
+    document.getElementById('btn-cameras-refresh').addEventListener('click', refreshCameras);
     document.getElementById('btn-live-detect-start').addEventListener('click', startLiveDetect);
     document.getElementById('btn-live-detect-stop').addEventListener('click', stopLiveDetect);
 
@@ -805,6 +870,10 @@
     refreshStatus();
     loadCalibration();
     loadPreview();
+    // The camera view is a module, which runs after this script but before
+    // DOMContentLoaded. The window's load event is no use here: the preview
+    // above is an endless stream, so the page never finishes loading.
+    document.addEventListener('DOMContentLoaded', refreshCameras);
   </script>
 </body>
 </html>

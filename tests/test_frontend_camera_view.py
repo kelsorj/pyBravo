@@ -141,3 +141,47 @@ def test_pages_load_the_view_before_the_code_that_uses_it():
 
     assistant = (ROOT / "frontend" / "protocol_assistant.html").read_text(encoding="utf-8")
     assert "/static/src/camera-view.js?v=" in assistant and 'id="agent-camera-live"' in assistant
+
+
+# -- Vision Calibration page ----------------------------------------------
+
+CALIBRATION = ROOT / "frontend" / "vision_calibration.html"
+
+
+def test_calibration_page_shows_every_camera_and_does_not_wait_for_the_page_to_finish_loading():
+    html = CALIBRATION.read_text(encoding="utf-8")
+    assert "/static/src/camera-view.js?v=" in html and 'id="cameras-grid"' in html
+    # The page holds an endless preview stream, so the window's load event
+    # never fires. The camera list must not depend on it.
+    assert "document.addEventListener('DOMContentLoaded', refreshCameras)" in html
+    assert "addEventListener('load', refreshCameras)" not in html
+
+
+def test_calibration_page_inline_script_is_valid_javascript(tmp_path):
+    html = CALIBRATION.read_text(encoding="utf-8")
+    scripts = re.findall(r"<script>([\s\S]*?)</script>", html)
+    assert scripts
+    for index, script in enumerate(scripts):
+        path = tmp_path / f"inline_{index}.js"
+        path.write_text(script, encoding="utf-8")
+        result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+
+
+def test_camera_tile_title_says_what_the_camera_is_for_and_why_it_has_no_picture():
+    html = CALIBRATION.read_text(encoding="utf-8")
+    match = re.search(r"function cameraTileTitle\(camera\) \{[\s\S]*?\n    \}", html)
+    assert match
+    titles = _node_module(match.group(0) + """
+console.log(JSON.stringify([
+    cameraTileTitle({id: 'side', name: 'Side camera', roles: ['head_side'], connected: true}),
+    cameraTileTitle({id: 'top', name: 'Deck camera', roles: ['deck_overview'], enabled: false}),
+    cameraTileTitle({id: 'usb', connected: false, last_error: 'USB video device 0 could not be opened'}),
+    cameraTileTitle({id: 'new', connected: false}),
+]));""")
+    assert titles == [
+        "Side camera · head_side",
+        "Deck camera · deck_overview · switched off",
+        "usb · no picture: USB video device 0 could not be opened",
+        "new · no picture",
+    ]
