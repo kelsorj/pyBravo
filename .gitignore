@@ -44,6 +44,12 @@ logs/
 # must fall back to the simulation profile, not to someone's instrument.
 profiles/.active_profile
 
+# Camera calibration and reference images belong to one lab's instrument and
+# camera mount. The vision service writes them at runtime; see
+# config/vision_calibration.example.yaml for the layout.
+config/vision_calibration.yaml
+config/vision_reference/
+
 # Editor / OS cruft
 .DS_Store
 .idea/

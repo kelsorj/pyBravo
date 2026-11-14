@@ -567,7 +567,8 @@ Setup:
    occupancy, and returns a per-location report.
 
 Calibration is stored in `config/vision_calibration.yaml` and the reference
-image under `config/vision_reference/`. `GET /api/vision/status` reports
+image under `config/vision_reference/`. Both are created on your machine and are
+not tracked in git; `config/vision_calibration.example.yaml` shows the layout. `GET /api/vision/status` reports
 whether the service is reachable, whether the SDK imports, and what calibration
 exists — start troubleshooting there. If no camera is available the service
 falls back to a static reference image, which is useful for development but

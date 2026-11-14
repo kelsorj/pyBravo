@@ -159,8 +159,8 @@ per-instrument.
 | `liquid_classes.yaml` | Liquid classes and pipette techniques, keyed by machine id, head type, and tip. |
 | `tips.yaml` | Tip definitions — identifier, capacity in microlitres, physical length, compatible head types, and 3D model path. Tip length feeds the Z tip-length compensation applied to teachpoints, so these values matter for motion. |
 | `tip_offsets.yaml` | Per head-and-tip-box overrides for Tips On / Tips Off geometry: eject Z offset, plunger position, and press tolerances. Rows are matched top to bottom, first match wins; anything unset falls back to the profile's `safety.*` values. |
-| `vision_calibration.yaml` | Saved camera calibration: the deck regions of interest, empty-deck depth baselines, and reference image path. Written by the vision service. |
-| `vision_reference/` | Reference deck images captured during vision calibration. |
+| `vision_calibration.yaml` | Saved camera calibration: the deck regions of interest, empty-deck depth baselines, and reference image path. Written by the vision service. Not tracked in git, because it describes one lab's camera mount; `vision_calibration.example.yaml` shows the layout. |
+| `vision_reference/` | Reference deck images captured during vision calibration. Not tracked in git. |
 
 ---
 

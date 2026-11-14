@@ -1,0 +1,48 @@
+# Example layout of config/vision_calibration.yaml.
+#
+# The real file is written by the vision service during calibration and is not
+# tracked: it describes one lab's camera mount. Every value below is made up.
+# Copy this file only if you want to hand-edit a starting point; normally you
+# let the calibration page create it.
+machine_id: 00-00-00-00-00-00
+notes: example only
+camera_mount: fixed_side_view
+created_at: '2026-01-01T00:00:00+00:00'
+reference_image_path: config/vision_reference/deck_reference.png
+image_width: 1920
+image_height: 1080
+vision_rois:
+  image_width: 1920
+  image_height: 1080
+  reference_image_path: config/vision_reference/deck_reference.png
+  # One four-corner outline per deck location, in image pixels.
+  rois:
+    location_1:
+      points: [[300, 200], [660, 200], [660, 440], [300, 440]]
+    location_2:
+      points: [[780, 200], [1140, 200], [1140, 440], [780, 440]]
+    location_3:
+      points: [[1260, 200], [1620, 200], [1620, 440], [1260, 440]]
+    location_4:
+      points: [[300, 480], [660, 480], [660, 720], [300, 720]]
+    location_5:
+      points: [[780, 480], [1140, 480], [1140, 720], [780, 720]]
+    location_6:
+      points: [[1260, 480], [1620, 480], [1620, 720], [1260, 720]]
+    location_7:
+      points: [[300, 760], [660, 760], [660, 1000], [300, 1000]]
+    location_8:
+      points: [[780, 760], [1140, 760], [1140, 1000], [780, 1000]]
+    location_9:
+      points: [[1260, 760], [1620, 760], [1620, 1000], [1260, 1000]]
+  # Median depth of the empty deck at each location, in millimetres.
+  depth_baselines:
+    location_1: 900.0
+    location_2: 900.0
+    location_3: 900.0
+    location_4: 850.0
+    location_5: 850.0
+    location_6: 850.0
+    location_7: 800.0
+    location_8: 800.0
+    location_9: 800.0
