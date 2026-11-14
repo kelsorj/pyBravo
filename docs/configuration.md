@@ -106,6 +106,7 @@ separately installed camera SDK.
 | Variable | Purpose | Default |
 |---|---|---|
 | `PYBRAVO_VISION_SERVICE_URL` | Base URL of the vision service, used when no explicit URL is supplied. The main server passes the active profile's `vision.service_url`, which takes precedence; this variable is also exported to the vision service launcher. | `http://127.0.0.1:8101` |
+| `PYBRAVO_CAMERAS_FILE` | Where the vision service keeps the list of cameras. | `config/cameras.local.yaml` |
 | `PYBRAVO_VISION_SDK_ROOT` | Camera SDK location, exported to the vision service launcher from the profile's `vision.sdk_root`. | `external/pyorbbecsdk` |
 | `PYBRAVO_VISION_STATIC_IMAGE` | Path to a still image the vision service should serve instead of opening a camera. Useful for development without hardware. | unset (live camera, falling back to the saved reference image) |
 
@@ -159,6 +160,7 @@ per-instrument.
 | `liquid_classes.yaml` | Liquid classes and pipette techniques, keyed by machine id, head type, and tip. |
 | `tips.yaml` | Tip definitions — identifier, capacity in microlitres, physical length, compatible head types, and 3D model path. Tip length feeds the Z tip-length compensation applied to teachpoints, so these values matter for motion. |
 | `tip_offsets.yaml` | Per head-and-tip-box overrides for Tips On / Tips Off geometry: eject Z offset, plunger position, and press tolerances. Rows are matched top to bottom, first match wins; anything unset falls back to the profile's `safety.*` values. |
+| `cameras.local.yaml` | The cameras this installation uses: each one's id, kind, roles and how to reach it. Written when a camera is added from the UI. Not tracked in git; `cameras.example.yaml` shows the layout. It is kept out of the profile on purpose: the profile is part of what a protocol approval covers, and a camera's address changing must not invalidate one. |
 | `vision_calibration.yaml` | Saved camera calibration: the deck regions of interest, empty-deck depth baselines, and reference image path. Written by the vision service. Not tracked in git, because it describes one lab's camera mount; `vision_calibration.example.yaml` shows the layout. |
 | `vision_reference/` | Reference deck images captured during vision calibration. Not tracked in git. |
 

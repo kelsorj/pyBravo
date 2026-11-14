@@ -1312,6 +1312,18 @@
                 </div>
             </div>
 
+            <div class="section" id="cameras-section" style="display:none">
+                <div class="section-title">Cameras</div>
+                <div class="form-row">
+                    <select id="camera-select" aria-label="Camera" style="flex:1;min-width:0"></select>
+                    <button class="btn btn-sm" id="btn-camera-refresh" type="button">Refresh</button>
+                    <button class="btn btn-sm" id="btn-camera-discover" type="button">Find cameras</button>
+                </div>
+                <div id="camera-note" style="font-size:12px;opacity:0.75;margin:4px 0"></div>
+                <div id="camera-view"></div>
+                <div id="camera-found"></div>
+            </div>
+
             <hr>
             <div class="section">
                 <div class="section-title">Accessories</div>
@@ -2287,6 +2299,7 @@
 <!-- The ?v= token is rewritten to the file's mtime when this page is served
      (see _version_static_assets in pybravo/web/server.py), so it needs no
      maintenance. It must stay present for the rewrite to find it. -->
+<script type="module" src="/static/src/camera-view.js?v=dev"></script>
 <script type="module" src="/static/src/main.js?v=dev"></script>
 </body>
 </html>

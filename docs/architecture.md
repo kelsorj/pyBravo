@@ -121,11 +121,15 @@ layer testable with a mock transport and no hardware.
   data model, `storage.py` for JSON persistence, and `executor.py`, which walks
   the graph and dispatches state-machine tasks. The `drafter/` subpackage is the
   optional LLM assist.
-- **`pybravo/vision/`** and **`pybravo/vision_service.py`** — optional
-  camera-based deck verification. The camera runs in a *separate* process
-  (default port 8101) because the SDK is a heavy, optional dependency; the main
-  server talks to it over HTTP via `vision_client.py`, and works fine when it is
-  absent.
+- **`pybravo/vision/`** and **`pybravo/vision_service.py`** — optional cameras.
+  The vision service is a *separate* process (default port 8101) that owns every
+  camera: each is read on its own thread into a buffer of recent frames
+  (`hub.py`, `sources/`, `frames.py`). It is separate so that a stalled camera or
+  heavy image analysis cannot delay motion, and so the base install needs no
+  image libraries. The main server talks to it over HTTP via `vision_client.py`,
+  on a thread pool of its own, relays live video to browsers
+  (`web/vision_relay.py`, `web/vision_routes.py`), and works fine when it is
+  absent. Depth-camera deck verification lives in the same service.
 - **`pybravo/accessories/`** — barcode reader and orbital shaker drivers, with a
   manager handling their lifecycle.
 - **`pybravo/model/`** — the URDF robot model and meshes that the browser renders

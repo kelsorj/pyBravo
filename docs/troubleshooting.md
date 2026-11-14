@@ -622,6 +622,23 @@ tip-touch settings. `safety.enable_tips_off_tip_touch`,
 
 ---
 
+## A camera shows no picture
+
+Open the Config tab, look at the camera's entry in the dropdown, and hover it
+for the error. `GET /api/vision/cameras` reports the same.
+
+- **"Cameras unavailable".** The vision service is not running. Start it from
+  the header.
+- **A network camera, "timed out" or "unreachable".** Check that it is on the
+  network: `python scripts/camera_benchmark.py --discover`. A camera serves one
+  stream reader, and pyBravo is that reader; a browser tab opened directly on
+  the camera's stream takes the slot until pyBravo reclaims it.
+- **A USB camera, "could not be opened".** On macOS, allow camera access for the
+  program that started pyBravo and start the vision service again. Otherwise
+  check the device number.
+- **A low frame rate.** Run `scripts/camera_benchmark.py` against the camera. It
+  separates what the camera delivers from what the network carries.
+
 ## The UI loads but positions and status never update
 
 **Symptom.** The page renders, buttons work, and API calls succeed — but the

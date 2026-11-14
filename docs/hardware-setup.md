@@ -596,8 +596,25 @@ repository includes firmware for the **Seeed Studio XIAO ESP32-S3 Sense** in
    python scripts/camera_benchmark.py http://<camera-address> --seconds 10
    ```
 
+4. Add it to pyBravo. Enable vision in the profile, start the vision service
+   from the header, then use **Find cameras** in the Config tab and click
+   **Add**. Or copy `config/cameras.example.yaml` to `config/cameras.local.yaml`
+   and edit it. Give each camera a role that says what it is for, such as
+   `head_side` or `deck_overview`.
+
+A camera on a busy shared network can carry far less than its signal strength
+suggests. A network of its own, one hop from the computer, made the difference
+between 6 and 17 frames per second in testing.
+
 Like the depth camera, a network camera is an observer. It does not prevent
 motion.
+
+### USB camera
+
+A camera the operating system exposes as a video device is added to the camera
+list with `kind: uvc` and its device number. On macOS the first use asks for
+camera permission for the program that started pyBravo; allow it, then start
+the vision service again.
 
 ### Barcode reader
 

@@ -167,6 +167,12 @@ profile. `Verify Deck Setup` compares what the camera sees against what the
 software believes is on the deck; `Vision Calibration` opens the calibration
 page.
 
+**Cameras** appears with it. Choose a camera to watch it live; the line under
+the picture gives the frame rate and how far behind the picture is. `Find
+cameras` lists network cameras that answer on the local network and adds one
+with a click. The view connects only while it is on screen. Start the vision
+service from the header first if the list says cameras are unavailable.
+
 **Accessories** manages hardware attached to a deck location — a barcode
 reader or an orbital shaker. Each accessory has a name, ID, type, deck
 location, serial port, and a flag for whether it can hold labware. Barcode

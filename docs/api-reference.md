@@ -826,14 +826,43 @@ recorded reference image is missing on disk, `503` when the service is unreachab
 
 ### POST `/api/vision/service/start`
 
-Starts the local vision service in a separate process using the repository launcher script, passing
-the profile's vision settings through the environment. Returns immediately so the caller can poll
-for readiness. No request body.
+Starts the local vision service as a separate, detached process, passing the profile's vision
+settings through the environment. Returns immediately so the caller can poll for readiness. No
+request body.
 
 Response: `{"status": "already_running", "service": {...}}` when the service already answers, else
-`{"status": "starting", "command": "<script path>", "python": "<interpreter>", "service_url": "<url>", "sdk_root": "<path>"}`
+`{"status": "starting", "command": "<command>", "python": "<interpreter>", "service_url": "<url>", "sdk_root": "<path>"}`
 
-Errors: `400` on non-Windows hosts, `404` when the launcher script is missing.
+Errors: `404` on Windows when the launcher script is missing.
+
+### Cameras
+
+The vision service runs every configured camera and keeps a short buffer of recent frames from
+each. These routes pass through to it. They return `404` when vision is disabled in the active
+profile, `404` for a camera that is not in the list, and `503` when the vision service is not
+running or the camera has no frame.
+
+| Route | What it does |
+|---|---|
+| GET `/api/vision/cameras` | Every camera with `connected`, `fps`, `width`, `height`, `last_error`, `roles` and buffer size |
+| GET `/api/vision/cameras/{id}/frame` | A buffered JPEG. With no query, the newest. With `at=<seconds>` (host clock), the first frame at or after that moment, waiting up to `wait_ms`, else the nearest. `max_stale_ms` refuses an older frame |
+| GET `/api/vision/cameras/{id}/still` | One picture taken now. `framesize=uxga` asks a network camera for a larger one; that pauses its stream briefly |
+| GET `/api/vision/cameras/{id}/stream` | Live video as `multipart/x-mixed-replace`, for an `<img>` or a command-line client |
+| POST `/api/vision/cameras/{id}/control` | Change a camera setting: `{"var": "quality", "val": "14"}` |
+| POST `/api/vision/cameras/discover` | Network cameras that answer the discovery broadcast now; `configured_as` names the entry for ones already added |
+| POST `/api/vision/cameras` | Add or replace a camera. The body is one camera entry, as in `config/cameras.example.yaml` |
+| DELETE `/api/vision/cameras/{id}` | Remove a camera |
+| POST `/api/vision/cameras/reload` | Read the camera list from disk again |
+
+A frame response carries `X-Frame-Seq`, `X-Captured-At` and `X-Received-At` (host clock, seconds),
+and `X-Frame-Offset-Ms` when `at` was given: how far the returned frame is from the moment asked for.
+
+### WebSocket `/ws/vision/{id}`
+
+Live frames for one camera. Each binary message is 8 bytes of capture time (a big-endian double,
+host clock, seconds), 4 bytes of frame number (big-endian unsigned), then one JPEG. A viewer that
+falls behind is sent the newest frame, not a backlog. The UI uses this rather than the stream route
+because each stream held open in a page occupies one of the browser's few connections to the server.
 
 ---
 

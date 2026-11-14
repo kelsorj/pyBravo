@@ -1550,7 +1550,147 @@ function updateVisionUiVisibility() {
     if (topLink) topLink.style.display = visible ? '' : 'none';
     const inlineLink = document.getElementById('btn-open-vision-calibration-inline');
     if (inlineLink) inlineLink.style.display = visible ? '' : 'none';
+    const camerasSection = document.getElementById('cameras-section');
+    if (camerasSection) {
+        const wasVisible = camerasSection.style.display !== 'none';
+        camerasSection.style.display = visible ? '' : 'none';
+        if (visible && !wasVisible) refreshCameraList();
+        if (!visible && cameraView) cameraView.stop();
+    }
 }
+
+// ---- Cameras ----------------------------------------------------------------
+//
+// The list and the pictures come from the vision service through this server.
+// The view connects only while the Config tab is showing it.
+
+let cameraView = null;
+
+// What the camera dropdown shows for one camera.
+function cameraOptionLabel(camera) {
+    const name = camera.name || camera.id;
+    if (camera.enabled === false) return `${name} (off)`;
+    if (!camera.connected) return `${name} (no picture)`;
+    const size = camera.width && camera.height ? ` ${camera.width}×${camera.height}` : '';
+    const rate = Number.isFinite(camera.fps) && camera.fps > 0 ? ` ${Math.round(camera.fps)} fps` : '';
+    return `${name}${size}${rate}`;
+}
+
+// Which camera to show: the one already chosen if it still exists, else the
+// first that is delivering pictures, else the first.
+function chooseCamera(cameras, currentId) {
+    if (!Array.isArray(cameras) || !cameras.length) return null;
+    if (cameras.some(camera => camera.id === currentId)) return currentId;
+    return (cameras.find(camera => camera.connected) || cameras[0]).id;
+}
+
+// A camera entry to save for a camera that answered discovery.
+function cameraConfigFromDiscovery(found) {
+    const id = String(found.name || found.id || 'camera').toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'camera';
+    return { id, kind: 'mjpeg_http', name: found.name || id, url: found.base_url, roles: [] };
+}
+
+async function visionFetch(path, options = {}) {
+    const response = await fetch(`${state.apiBase}${path}`, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options,
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || `HTTP ${response.status}`);
+    return body;
+}
+
+async function refreshCameraList() {
+    const select = document.getElementById('camera-select');
+    const note = document.getElementById('camera-note');
+    const viewport = document.getElementById('camera-view');
+    if (!select || !viewport || !state.visionEnabled) return;
+    let cameras = [];
+    try {
+        cameras = (await visionFetch('/api/vision/cameras')).cameras || [];
+        if (note) {
+            note.textContent = cameras.length
+                ? ''
+                : 'No cameras yet. Use Find cameras, or add one to config/cameras.local.yaml.';
+        }
+    } catch (error) {
+        if (note) note.textContent = `Cameras unavailable: ${error.message}. Start the vision service from the header.`;
+    }
+    const chosen = chooseCamera(cameras, select.value);
+    select.replaceChildren(...cameras.map(camera => {
+        const option = document.createElement('option');
+        option.value = camera.id;
+        option.textContent = cameraOptionLabel(camera);
+        option.title = camera.last_error || '';
+        return option;
+    }));
+    if (chosen) select.value = chosen;
+    if (!cameraView && window.PyBravoCameraView) {
+        cameraView = window.PyBravoCameraView.createCameraView(viewport, { apiBase: state.apiBase });
+    }
+    if (cameraView) {
+        cameraView.setCamera(chosen);
+        if (chosen) cameraView.start();
+        else cameraView.stop();
+    }
+}
+
+async function findCameras() {
+    const list = document.getElementById('camera-found');
+    if (!list) return;
+    list.textContent = 'Looking for cameras…';
+    let found = [];
+    try {
+        found = (await visionFetch('/api/vision/cameras/discover', { method: 'POST', body: '{}' })).cameras || [];
+    } catch (error) {
+        list.textContent = `Could not look for cameras: ${error.message}`;
+        return;
+    }
+    if (!found.length) {
+        list.textContent = 'No camera answered.';
+        return;
+    }
+    list.replaceChildren(...found.map(camera => {
+        const row = document.createElement('div');
+        row.className = 'form-row';
+        const label = document.createElement('span');
+        label.style.flex = '1';
+        label.textContent = `${camera.name || camera.id} at ${camera.ip}`
+            + (camera.configured_as ? ` (already added as ${camera.configured_as})` : '');
+        row.append(label);
+        if (!camera.configured_as) {
+            const add = document.createElement('button');
+            add.className = 'btn btn-sm';
+            add.type = 'button';
+            add.textContent = 'Add';
+            add.addEventListener('click', async () => {
+                try {
+                    await visionFetch('/api/vision/cameras', {
+                        method: 'POST',
+                        body: JSON.stringify(cameraConfigFromDiscovery(camera)),
+                    });
+                    log(`Added camera ${camera.name || camera.id}`, 'success');
+                    list.replaceChildren();
+                    await refreshCameraList();
+                } catch (error) {
+                    log(`Could not add camera: ${error.message}`, 'error');
+                }
+            });
+            row.append(add);
+        }
+        return row;
+    }));
+}
+
+document.getElementById('btn-camera-refresh')?.addEventListener('click', refreshCameraList);
+document.getElementById('btn-camera-discover')?.addEventListener('click', findCameras);
+document.getElementById('camera-select')?.addEventListener('change', (event) => {
+    if (cameraView) {
+        cameraView.setCamera(event.target.value);
+        cameraView.start();
+    }
+});
 
 function fitLinear(samples) {
     if (samples.length < 2) return null;

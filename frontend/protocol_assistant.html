@@ -72,8 +72,9 @@
 <div id="agent-activity" class="agent-activity" role="status" aria-live="polite" hidden></div><div id="agent-suggestion" hidden></div>
 <form id="agent-compose" class="agent-compose"><label class="field">Message<textarea id="agent-message" placeholder="Add 5 µL diluent and 5 µL sample to a stack of 384-well plates." maxlength="200000"></textarea></label><div class="actions"><button id="agent-send" class="primary" type="submit">Send</button><button id="agent-stop" type="button" hidden>Stop</button><button id="agent-example" class="small" type="button">Stacking example</button></div><p id="agent-chat-status" class="muted" role="status"></p></form>
 <details><summary>Available Bravo tasks</summary><button id="agent-load-tasks" class="small" type="button">Read active capabilities</button><div id="agent-tasks" class="agent-tasks"></div></details>
-<details id="agent-camera" class="agent-camera"><summary>Deck camera</summary><p class="muted">Uses the configured camera service.</p><img id="agent-camera-image" alt="Live Bravo deck camera" hidden><p id="agent-camera-status" class="muted"></p></details>
+<details id="agent-camera" class="agent-camera"><summary>Deck camera</summary><p class="muted">Uses the configured camera service.</p><img id="agent-camera-image" alt="Live Bravo deck camera" hidden><div id="agent-camera-live"></div><p id="agent-camera-status" class="muted"></p></details>
 </aside>
+<script type="module" src="/static/src/camera-view.js?v=1"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -2379,10 +2380,29 @@ $('agent-load-tasks').addEventListener('click',()=>action(async()=>{
     const catalog=await api('/agent-tasks');
     $('agent-tasks').replaceChildren(...list(catalog.tasks).map(task=>el('p',{},el('strong',{},task.id+' · '+task.availability),el('br'),task.description)),el('p',{class:'muted'},`${list(catalog.skills).length} planning skills available to connected agents.`));
 },'Reading active capabilities…'));
-$('agent-camera').addEventListener('toggle',()=>{
-    const image=$('agent-camera-image');
-    if($('agent-camera').open){image.hidden=false;image.src='/api/vision/stream';$('agent-camera-status').textContent='';}
-    else{image.removeAttribute('src');image.hidden=true;}
+// The deck camera panel shows a camera from the camera hub when one is
+// configured, and otherwise the vision service's own stream as before.
+let agentCameraView=null;
+function pickDeckCamera(cameras){
+    const usable=(cameras||[]).filter(camera=>camera.enabled!==false);
+    return (usable.find(camera=>(camera.roles||[]).includes('deck_overview')&&camera.connected)||
+        usable.find(camera=>camera.connected)||usable[0]||null);
+}
+$('agent-camera').addEventListener('toggle',async()=>{
+    const image=$('agent-camera-image'),live=$('agent-camera-live');
+    if(!$('agent-camera').open){
+        image.removeAttribute('src');image.hidden=true;
+        if(agentCameraView){agentCameraView.dispose();agentCameraView=null;}
+        return;
+    }
+    $('agent-camera-status').textContent='';
+    let camera=null;
+    try{const response=await fetch('/api/vision/cameras');if(response.ok)camera=pickDeckCamera((await response.json()).cameras);}catch(error){camera=null;}
+    if(camera&&window.PyBravoCameraView&&$('agent-camera').open){
+        image.hidden=true;
+        agentCameraView=window.PyBravoCameraView.createCameraView(live,{cameraId:camera.id,apiBase:window.location.origin});
+        agentCameraView.start();
+    }else{image.hidden=false;image.src='/api/vision/stream';}
 });
 $('agent-camera-image').addEventListener('error',()=>{$('agent-camera-image').hidden=true;$('agent-camera-status').textContent='No camera stream is available. Configure the camera service from the control panel.';});
 
