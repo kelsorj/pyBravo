@@ -1,0 +1,87 @@
+# pyBravo camera firmware — XIAO ESP32-S3 Sense
+
+Firmware for the Seeed Studio XIAO ESP32-S3 Sense that turns it into a network
+camera pyBravo can read. It implements version 2 of the
+[network camera interface](../../docs/camera-firmware.md): live video, single
+captures, an identity and status document, settings, and discovery.
+
+## What you need
+
+- A XIAO ESP32-S3 Sense with its camera module and **its antenna fitted**. A
+  missing or loose antenna is the usual reason for a low frame rate.
+- The ESP32 board package, version 3 or later.
+- The U8g2 library, only if `USE_OLED` is `1` (the default). The display is
+  probed at boot, so the same build runs with or without one.
+
+## Credentials
+
+```bash
+cp secrets.h.example secrets.h
+```
+
+Edit `secrets.h` and set the WiFi name and password. `secrets.h` is ignored by
+git. Never put credentials in the sketch itself.
+
+## Build and flash
+
+Board settings: **XIAO_ESP32S3**, PSRAM **OPI PSRAM**. Without PSRAM the camera
+still works but is limited to 800×600.
+
+From a terminal, with the Arduino command-line tool:
+
+```bash
+arduino-cli core install esp32:esp32
+arduino-cli lib install U8g2
+arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi firmware/xiao_esp32s3_cam
+arduino-cli board list
+arduino-cli upload --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi -p <port> firmware/xiao_esp32s3_cam
+```
+
+Or open `xiao_esp32s3_cam.ino` in the Arduino IDE, choose the same board and
+PSRAM setting, and upload.
+
+The serial monitor at 115200 baud prints the camera's name, address and signal
+strength once it joins the network.
+
+## Check it
+
+From the repository root:
+
+```bash
+python scripts/camera_benchmark.py --discover
+python scripts/camera_benchmark.py http://<camera-address> --seconds 10
+```
+
+The second command reports the frame rate and checks every item of the
+interface. Compare the frame rate before and after any change.
+
+## Settings worth knowing
+
+| What | How |
+|---|---|
+| Stream size | `/control?var=framesize&val=vga` (smaller is faster) |
+| JPEG quality | `/control?var=quality&val=14` (larger number, smaller frames) |
+| Fix exposure for image analysis | `/control?var=aec&val=0`, then `aec_value`; likewise `agc` and `awb` |
+| Keep settings across restarts | `/control?var=save&val=1` |
+| Back to defaults | `/control?var=reset&val=1` |
+| Full-size still | `/capture?framesize=uxga` (pauses the stream for about a second) |
+
+## Build options
+
+Near the top of the sketch:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `USE_OLED` | `1` | Support the 0.42" status display |
+| `LIGHT_PIN` | `-1` | GPIO that switches a light, or `-1` for none |
+| `ENABLE_OTA` | `0` | Accept firmware updates over the network; needs `OTA_PASSWORD` in `secrets.h` and a partition scheme with an update slot |
+| `DEFAULT_FRAMESIZE` | `FRAMESIZE_SVGA` | Stream size until settings are saved |
+| `DEFAULT_QUALITY` | `12` | JPEG quality until settings are saved |
+
+## How it protects itself
+
+- A stream reader that vanished is dropped after three seconds of failed sends.
+- The camera restarts if the sensor stops delivering frames, or if WiFi stays
+  down for ten minutes.
+- If it crashes three times in a row at startup, it ignores saved settings and
+  starts from the defaults.

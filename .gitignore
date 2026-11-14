@@ -50,6 +50,10 @@ profiles/.active_profile
 config/vision_calibration.yaml
 config/vision_reference/
 
+# Camera firmware WiFi credentials. Copy secrets.h.example to secrets.h.
+firmware/**/secrets.h
+firmware/**/build/
+
 # Editor / OS cruft
 .DS_Store
 .idea/

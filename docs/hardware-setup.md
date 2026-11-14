@@ -577,6 +577,28 @@ tells you nothing about the real deck.
 Camera verification is an assistive check, not a safety interlock. It does not
 prevent motion.
 
+### Network camera
+
+A small WiFi camera can watch the deck or the head from a fixed position. The
+repository includes firmware for the **Seeed Studio XIAO ESP32-S3 Sense** in
+`firmware/xiao_esp32s3_cam/`, and any device that meets the
+[network camera interface](camera-firmware.md) works the same way.
+
+1. Build and flash the firmware following its
+   [README](../firmware/xiao_esp32s3_cam/README.md). WiFi credentials go in a
+   `secrets.h` file that is never committed.
+2. Give the camera a fixed view and steady light. Fit the board's antenna: a
+   weak signal is the usual reason for a low frame rate.
+3. Measure it and check it against the interface:
+
+   ```bash
+   python scripts/camera_benchmark.py --discover
+   python scripts/camera_benchmark.py http://<camera-address> --seconds 10
+   ```
+
+Like the depth camera, a network camera is an observer. It does not prevent
+motion.
+
 ### Barcode reader
 
 A **Microscan MS-3** fixed-mount scanner can be attached over a serial port and
