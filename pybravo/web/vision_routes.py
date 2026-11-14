@@ -1,0 +1,183 @@
+"""Camera routes on the main server.
+
+Everything here is a pass-through to the vision service, which owns the
+cameras. Calls to it run on their own small thread pool. They must never use
+the default pool: motion steps run there, and a slow camera must not be able
+to delay one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from typing import Any
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, HTTPException, WebSocket
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
+
+from pybravo.vision.frames import unpack_frame_message
+from pybravo.vision.mjpeg import format_part
+from pybravo.vision_client import VisionServiceClient, VisionServiceError
+from pybravo.web.vision_relay import RelayRegistry
+
+logger = logging.getLogger(__name__)
+
+_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="vision-call")
+_STREAM_BOUNDARY = b"pybravoframe"
+_PASSED_HEADERS = ("x-frame-seq", "x-captured-at", "x-received-at", "x-frame-offset-ms")
+
+relays = RelayRegistry()
+
+
+async def vision_call(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a blocking vision-service call off the event loop, on the vision pool."""
+    return await asyncio.get_running_loop().run_in_executor(_EXECUTOR, partial(function, *args, **kwargs))
+
+
+def _http_error(exc: VisionServiceError) -> HTTPException:
+    """The vision service's own status and message, or 503 when it is unreachable."""
+    detail = str(exc)
+    try:
+        parsed = json.loads(detail)
+        if isinstance(parsed, dict) and "detail" in parsed:
+            detail = str(parsed["detail"])
+    except ValueError:
+        pass
+    return HTTPException(status_code=getattr(exc, "status_code", None) or 503, detail=detail)
+
+
+class CameraControlRequest(BaseModel):
+    var: str
+    val: str
+
+
+class CameraDiscoverRequest(BaseModel):
+    timeout_s: float = 1.5
+
+
+def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[[], VisionServiceClient]) -> APIRouter:
+    """Routes under ``/api/vision/cameras`` and ``/ws/vision``.
+
+    ``require_enabled`` raises 404 when the active profile has vision off;
+    ``client`` returns a client for the configured vision service.
+    """
+    router = APIRouter()
+    meta = {"tags": ["Vision"]}
+
+    async def _json(path: str, *, method: str = "GET", payload: dict | None = None, timeout: float = 5.0) -> dict:
+        require_enabled()
+        try:
+            return await vision_call(client().request_json, path, method=method, payload=payload, timeout=timeout)
+        except VisionServiceError as exc:
+            raise _http_error(exc) from exc
+
+    async def _image(path: str, timeout: float) -> Response:
+        require_enabled()
+        try:
+            content, content_type, headers = await vision_call(client().request_raw, path, timeout=timeout)
+        except VisionServiceError as exc:
+            raise _http_error(exc) from exc
+        passed = {name: value for name, value in headers.items() if name.lower() in _PASSED_HEADERS}
+        passed["Cache-Control"] = "no-store"
+        return Response(content=content, media_type=content_type, headers=passed)
+
+    @router.get("/api/vision/cameras", summary="List cameras and their status", **meta)
+    async def list_cameras() -> dict:
+        """Every configured camera with whether it is delivering frames, its frame rate and any error."""
+        return await _json("/cameras")
+
+    @router.post("/api/vision/cameras/discover", summary="Find network cameras", **meta)
+    async def discover_cameras(request: CameraDiscoverRequest | None = None) -> dict:
+        """Network cameras that answer the discovery broadcast now, marking any already configured."""
+        timeout_s = (request or CameraDiscoverRequest()).timeout_s
+        return await _json("/cameras/discover", method="POST", payload={"timeout_s": timeout_s},
+                           timeout=timeout_s + 5.0)
+
+    @router.post("/api/vision/cameras/reload", summary="Read the camera list from disk again", **meta)
+    async def reload_cameras() -> dict:
+        return await _json("/cameras/reload", method="POST", payload={})
+
+    @router.post("/api/vision/cameras", summary="Add or replace a camera", **meta)
+    async def add_camera(config: dict[str, Any]) -> dict:
+        """Adds a camera to the list kept in the untracked camera file and starts it."""
+        return await _json("/cameras", method="POST", payload=config, timeout=15.0)
+
+    @router.delete("/api/vision/cameras/{camera_id}", summary="Remove a camera", **meta)
+    async def remove_camera(camera_id: str) -> dict:
+        return await _json(f"/cameras/{camera_id}", method="DELETE", timeout=15.0)
+
+    @router.post("/api/vision/cameras/{camera_id}/control", summary="Change a camera setting", **meta)
+    async def control_camera(camera_id: str, request: CameraControlRequest) -> dict:
+        return await _json(f"/cameras/{camera_id}/control", method="POST", payload=request.model_dump(),
+                           timeout=15.0)
+
+    @router.get("/api/vision/cameras/{camera_id}/frame", summary="Get a buffered camera frame", **meta)
+    async def camera_frame(camera_id: str, at: float | None = None, wait_ms: int = 0,
+                           max_stale_ms: int | None = None) -> Response:
+        """The newest frame, or with ``at`` the one nearest that moment (host clock, seconds)."""
+        query = {key: value for key, value in (("at", at), ("wait_ms", wait_ms or None),
+                                                ("max_stale_ms", max_stale_ms)) if value is not None}
+        path = f"/cameras/{camera_id}/frame" + ("?" + urlencode(query) if query else "")
+        return await _image(path, timeout=5.0 + wait_ms / 1000.0)
+
+    @router.get("/api/vision/cameras/{camera_id}/still", summary="Take one picture now", **meta)
+    async def camera_still(camera_id: str, framesize: str | None = None) -> Response:
+        """One picture taken now, at a larger size if the camera supports it. Pauses that camera's stream."""
+        path = f"/cameras/{camera_id}/still" + ("?" + urlencode({"framesize": framesize}) if framesize else "")
+        return await _image(path, timeout=20.0)
+
+    @router.get("/api/vision/cameras/{camera_id}/stream", include_in_schema=False)
+    async def camera_stream(camera_id: str) -> StreamingResponse:
+        require_enabled()
+        relay = relays.relay(client().base_url, camera_id)
+
+        async def parts():
+            queue = relay.subscribe()
+            try:
+                while True:
+                    captured_at, seq, jpeg = unpack_frame_message(await queue.get())
+                    yield format_part(jpeg, _STREAM_BOUNDARY,
+                                      {"X-Seq": str(seq), "X-Timestamp": f"{captured_at:.6f}"})
+            finally:
+                relay.unsubscribe(queue)
+
+        return StreamingResponse(parts(), media_type="multipart/x-mixed-replace;boundary=" + _STREAM_BOUNDARY.decode())
+
+    @router.websocket("/ws/vision/{camera_id}")
+    async def camera_socket(websocket: WebSocket, camera_id: str) -> None:
+        """Frames as binary messages: 8-byte capture time, 4-byte frame number, then the JPEG."""
+        try:
+            require_enabled()
+        except HTTPException as exc:
+            await websocket.close(code=4404, reason=str(exc.detail))
+            return
+        await websocket.accept()
+        relay = relays.relay(client().base_url, camera_id)
+        queue = relay.subscribe()
+
+        async def send_frames() -> None:
+            while True:
+                await websocket.send_bytes(await queue.get())
+
+        async def wait_for_close() -> None:
+            # A viewer that leaves while the camera is idle would otherwise
+            # go unnoticed until the next frame.
+            while (await websocket.receive()).get("type") != "websocket.disconnect":
+                pass
+
+        tasks = [asyncio.ensure_future(send_frames()), asyncio.ensure_future(wait_for_close())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            relay.unsubscribe(queue)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return router

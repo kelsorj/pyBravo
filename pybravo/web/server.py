@@ -38,7 +38,7 @@ except ImportError:
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -65,7 +65,9 @@ from pybravo.transport.adapters import enumerate_ipv4_adapters as _enumerate_ada
 from pybravo.transport.adapters import remember_adapter
 from pybravo.types import Axis, HeadType, SpeedLevel, safe_home_order
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
+from pybravo.web import vision_routes
 from pybravo.web.middleware import RequestLoggingMiddleware
+from pybravo.web.vision_relay import open_http_stream
 
 # `python -m pybravo.web.server` executes this module as __main__. Protocol
 # Assistant imports pybravo.web.server lazily to access the active Bravo. Share
@@ -707,16 +709,17 @@ What this operation does:
 """.strip()
 
 VISION_SERVICE_START_DOC = """
-Starts the local vision service in a separate process using the repository's Windows launcher script.
+Starts the local vision service, which owns the cameras, as a separate process.
 
 What this operation does:
-- Launches `python -m pybravo.vision_service` in a separate console window.
+- Launches `python -m pybravo.vision_service` detached from this server. On Windows it opens in its own
+  minimized console window.
 - Passes the active profile's vision settings as environment variables.
 - Returns immediately so the UI can poll for readiness.
 
 Prerequisites:
 - Vision must be enabled in the active profile.
-- The host should be running Windows when using this helper.
+- On macOS, a USB camera needs camera permission for the program that started this server.
 """.strip()
 
 
@@ -732,6 +735,10 @@ app = FastAPI(
 
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(protocol_api.router)
+app.include_router(vision_routes.build_camera_router(
+    require_enabled=lambda: _require_vision_enabled(),
+    client=lambda: _vision_client(),
+))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -2014,7 +2021,7 @@ async def stop_teleshake(accessory_id: str):
 async def get_vision_status():
     _require_vision_enabled()
     try:
-        return _vision_client().request_json("/status", method="GET")
+        return await vision_routes.vision_call(_vision_client().request_json, "/status", method="GET")
     except VisionServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -2023,7 +2030,7 @@ async def get_vision_status():
 async def get_vision_calibration():
     _require_vision_enabled()
     try:
-        return _vision_client().request_json("/calibration", method="GET")
+        return await vision_routes.vision_call(_vision_client().request_json, "/calibration", method="GET")
     except VisionServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -2032,7 +2039,7 @@ async def get_vision_calibration():
 async def run_vision_calibration(req: VisionCalibrationRunRequest):
     bravo = _require_vision_enabled()
     try:
-        return _vision_client().request_json(
+        return await vision_routes.vision_call(_vision_client().request_json,
             "/calibration/run",
             method="POST",
             payload={
@@ -2048,7 +2055,7 @@ async def run_vision_calibration(req: VisionCalibrationRunRequest):
 async def capture_vision_baselines():
     _require_vision_enabled()
     try:
-        return _vision_client().request_json(
+        return await vision_routes.vision_call(_vision_client().request_json,
             "/calibration/capture_baselines",
             method="POST",
             payload={},
@@ -2061,7 +2068,7 @@ async def capture_vision_baselines():
 async def verify_vision_deck():
     bravo = _require_vision_enabled()
     try:
-        return _vision_client().request_json(
+        return await vision_routes.vision_call(_vision_client().request_json,
             "/verify",
             method="POST",
             payload={"expected_scene": _expected_vision_scene(bravo)},
@@ -2074,7 +2081,7 @@ async def verify_vision_deck():
 async def get_vision_preview():
     _require_vision_enabled()
     try:
-        content, content_type = _vision_client().request_bytes("/preview", method="GET")
+        content, content_type = await vision_routes.vision_call(_vision_client().request_bytes, "/preview", method="GET")
         return Response(content=content, media_type=content_type)
     except VisionServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -2084,7 +2091,7 @@ async def get_vision_preview():
 async def get_vision_preview_depth():
     _require_vision_enabled()
     try:
-        content, content_type = _vision_client().request_bytes("/preview/depth", method="GET")
+        content, content_type = await vision_routes.vision_call(_vision_client().request_bytes, "/preview/depth", method="GET")
         return Response(content=content, media_type=content_type)
     except VisionServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -2094,7 +2101,7 @@ async def get_vision_preview_depth():
 async def get_vision_detect():
     bravo = _require_vision_enabled()
     try:
-        data = _vision_client().request_json("/detect", method="GET")
+        data = await vision_routes.vision_call(_vision_client().request_json, "/detect", method="GET")
         report = data.get("report") or {}
         slots = report.get("slots") or []
         expected_by_location = _expected_vision_labware_by_location(bravo)
@@ -2112,16 +2119,29 @@ async def get_vision_detect():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+async def _relay_vision_stream(path: str) -> StreamingResponse:
+    """Pass one of the vision service's own streams through this server.
+
+    A redirect would send the browser to the vision service's address, which
+    is this machine's loopback by default and unreachable from another one.
+    """
+    try:
+        content_type, body = await open_http_stream(_vision_client().url_for(path))
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as exc:
+        raise HTTPException(status_code=503, detail=f"Vision service stream unavailable: {exc}") from exc
+    return StreamingResponse(body, media_type=content_type)
+
+
 @app.get("/api/vision/stream", include_in_schema=False)
 async def get_vision_stream():
     _require_vision_enabled()
-    return RedirectResponse(url=_vision_client().url_for("/stream"), status_code=307)
+    return await _relay_vision_stream("/stream")
 
 
 @app.get("/api/vision/stream/depth", include_in_schema=False)
 async def get_vision_stream_depth():
     _require_vision_enabled()
-    return RedirectResponse(url=_vision_client().url_for("/stream/depth"), status_code=307)
+    return await _relay_vision_stream("/stream/depth")
 
 
 @app.post("/api/vision/calibration/roi/start", **_route_meta("Vision", "Launch the ROI calibration tool", VISION_ROI_CALIBRATION_START_DOC))
@@ -2129,7 +2149,7 @@ async def start_vision_roi_calibration(location: int | None = None):
     _require_vision_enabled()
     repo_root = Path(__file__).resolve().parents[2]
     try:
-        status = _vision_client().request_json("/status", method="GET")
+        status = await vision_routes.vision_call(_vision_client().request_json, "/status", method="GET")
     except VisionServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -2155,10 +2175,10 @@ async def start_vision_roi_calibration(location: int | None = None):
     if location is not None:
         command.append(str(location))
 
-    subprocess.Popen(
-        ["cmd", "/c", "start", "", *command],
-        cwd=str(repo_root),
-    )
+    if os.name == "nt":
+        subprocess.Popen(["cmd", "/c", "start", "", *command], cwd=str(repo_root))
+    else:
+        subprocess.Popen(command, cwd=str(repo_root), start_new_session=True)
     return {
         "status": "starting",
         "reference_image_path": str(reference_path),
@@ -2171,30 +2191,39 @@ async def start_vision_roi_calibration(location: int | None = None):
 async def start_vision_service():
     bravo = _require_vision_enabled()
     try:
-        status = _vision_client().request_json("/status", method="GET", timeout=1.0)
+        status = await vision_routes.vision_call(_vision_client().request_json, "/status", method="GET", timeout=1.0)
         return {"status": "already_running", "service": status}
     except VisionServiceError:
         pass
 
     repo_root = Path(__file__).resolve().parents[2]
-    batch_path = repo_root / "scripts" / "start_vision_service.bat"
-    if os.name != "nt":
-        raise HTTPException(status_code=400, detail="Vision service launcher is only implemented for Windows")
-    if not batch_path.exists():
-        raise HTTPException(status_code=404, detail="Vision service launcher script not found")
-
     env = os.environ.copy()
     env["PYBRAVO_VISION_SERVICE_URL"] = str(getattr(bravo.profile.vision, "service_url", "http://127.0.0.1:8101"))
     env["PYBRAVO_VISION_SDK_ROOT"] = str(getattr(bravo.profile.vision, "sdk_root", "external/pyorbbecsdk"))
     env["PYBRAVO_PYTHON"] = sys.executable
-    subprocess.Popen(
-        ["cmd", "/c", "start", "", "/min", str(batch_path)],
-        cwd=str(repo_root),
-        env=env,
-    )
+
+    if os.name == "nt":
+        batch_path = repo_root / "scripts" / "start_vision_service.bat"
+        if not batch_path.exists():
+            raise HTTPException(status_code=404, detail="Vision service launcher script not found")
+        command = str(batch_path)
+        subprocess.Popen(["cmd", "/c", "start", "", "/min", command], cwd=str(repo_root), env=env)
+    else:
+        # Run it directly, detached from this server, so it outlives a
+        # server restart and its output does not land in this server's log.
+        command = f"{sys.executable} -B -m pybravo.vision_service"
+        subprocess.Popen(
+            [sys.executable, "-B", "-m", "pybravo.vision_service"],
+            cwd=str(repo_root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     return {
         "status": "starting",
-        "command": str(batch_path),
+        "command": command,
         "python": env["PYBRAVO_PYTHON"],
         "service_url": env["PYBRAVO_VISION_SERVICE_URL"],
         "sdk_root": env["PYBRAVO_VISION_SDK_ROOT"],
