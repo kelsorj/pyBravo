@@ -69,6 +69,7 @@ from pybravo.transport.adapters import remember_adapter
 from pybravo.types import Axis, HeadType, SpeedLevel, safe_home_order
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
 from pybravo.web import vision_routes, vision_scene
+from pybravo.web.camera_checks import CameraCheckRunner, deck_check_request, deck_policy
 from pybravo.web.middleware import RequestLoggingMiddleware
 from pybravo.web.video_server import VideoServer
 from pybravo.web.vision_relay import open_http_stream
@@ -751,6 +752,7 @@ app.include_router(vision_routes.build_camera_router(
     client=lambda: _vision_client(),
     video_port=lambda: _video_server.port,
     scene=lambda: vision_scene.expected_scene(get_bravo()),
+    deck_request=lambda: deck_check_request(get_bravo()),
 ))
 # Recorded runs live outside the repository. The store is made on first use so
 # PYBRAVO_RUNS_DIR is read when a run starts, not when this module is imported.
@@ -3268,6 +3270,30 @@ async def _start_designer_workflow(workflow_id: str, *, mode: str, checkpoint_op
         # The run record gets a stamped copy; the event above is left as it was.
         await ws_manager.broadcast(run_session.record(event) if run_session is not None else event)
 
+    # Camera checks apply to real runs only, and only with vision on. They can
+    # hold a run or let it stop; they never move the instrument.
+    run_checks = None
+    if mode == "execute":
+        try:
+            check_service_url = _vision_client().base_url if _vision_enabled(target_bravo) else None
+        except Exception as exc:
+            logger.warning("Camera checks are unavailable for this run: %s", exc)
+            check_service_url = None
+        if check_service_url is None and deck_policy(graph_data) == "require":
+            # The workflow says not to run without the check. Running without
+            # it because the cameras are switched off would be the opposite.
+            raise HTTPException(status_code=409, detail=(
+                "This workflow requires a camera deck check, and vision is off in the active profile. "
+                "Turn vision on, or change the deck check setting on the workflow's Start step."))
+        if check_service_url is not None:
+            def save_check_picture(name: str, data: bytes) -> str | None:
+                return run_session.run.write_file(name, data) if run_session is not None else None
+
+            run_checks = CameraCheckRunner(
+                graph_data=graph_data, bravo=target_bravo,
+                client=lambda: VisionServiceClient(check_service_url), save_picture=save_check_picture,
+            )
+
     executor_factory = WorkflowExecutor.for_simulation if mode == "simulate" else WorkflowExecutor
     executor = executor_factory(
         target_bravo,
@@ -3278,10 +3304,12 @@ async def _start_designer_workflow(workflow_id: str, *, mode: str, checkpoint_op
         preview_animation=False,
         library_src=data.get("library", "") or "",
         **({"reviewed_protocol": True} if release_run else {}),
+        **({"run_checks": run_checks} if run_checks is not None else {}),
         **(checkpoint_options or {}),
     )
     _active_workflow_executor = executor
     run_session = _start_run_session(workflow_id, data, mode, target_bravo, bool(release_run))
+    executor.run_id = run_session.run_id if run_session is not None else None
 
     async def run():
         global _active_workflow_executor
@@ -3411,6 +3439,21 @@ async def walkthrough_designer_draft(workflow_id: str):
 async def execute_designer_workflow(workflow_id: str):
     """Run a workflow against the live Bravo hardware."""
     return await _run_designer_workflow(workflow_id, mode="execute")
+
+
+@app.get("/api/workflows/pending-hold", tags=["Designer"])
+async def pending_workflow_hold():
+    """A camera-check hold that is still waiting for an answer, if there is one.
+
+    A page that opens or reloads while a run is held asks here, so the
+    question is never lost with the page that first showed it. Answer it with
+    ``POST /api/user_prompt_response``.
+    """
+    executor = _active_workflow_executor
+    hold = getattr(executor, "pending_hold", None) if executor is not None else None
+    if not hold:
+        return {"hold": None}
+    return {"hold": {**hold, "run_id": getattr(executor, "run_id", None)}}
 
 
 @app.post("/api/workflows/stop", tags=["Designer"])

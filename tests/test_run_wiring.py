@@ -157,3 +157,69 @@ async def test_the_engine_is_watched_only_while_the_run_lasts(idle_server, monke
     await _run_to_the_end(idle_server, started)
     engine, during = watched[0]
     assert len(during) == 1 and engine._observers == []
+
+
+# -- camera checks ---------------------------------------------------------------
+
+
+@pytest.fixture
+def launched(idle_server, monkeypatch):
+    """Capture what the executor is built with, without running anything."""
+    from pybravo.workflow.executor import WorkflowExecutor
+
+    built = []
+
+    class Captured(WorkflowExecutor):
+        def __init__(self, *args, **kwargs):
+            built.append(kwargs)
+
+        async def execute(self):
+            pass
+
+    monkeypatch.setattr("pybravo.workflow.executor.WorkflowExecutor", Captured)
+    monkeypatch.setattr(server, "_validate_workflow_liquid_classes", lambda graph, robot: [])
+    monkeypatch.setattr(protocol_api, "check_execution_release", lambda *args: None)
+    idle_server.bravo._initialized = True
+    idle_server.bravo.connect()
+    # A real run is refused on the simulation controller, so the profile says it is an
+    # instrument. Nothing is sent anywhere: the executor above never executes.
+    idle_server.bravo._profile.connection.controller_type = "darwin_native"
+    return built
+
+
+def _workflow_with_policy(monkeypatch, policy):
+    workflow = copy.deepcopy(WORKFLOW)
+    if policy is not None:
+        workflow["graph"]["nodes"][0]["properties"]["deck_check"] = policy
+    monkeypatch.setattr(server, "_get_workflow_storage", lambda: SimpleNamespace(get_workflow=lambda identity: workflow))
+
+
+async def test_a_real_run_with_vision_on_is_given_camera_checks_and_a_simulated_one_is_not(idle_server, launched,
+                                                                                           monkeypatch):
+    idle_server.bravo.profile.vision.enabled = True
+    await server.execute_designer_workflow("one-wait")
+    await asyncio.gather(*idle_server.scheduled)
+    assert type(launched[-1]["run_checks"]).__name__ == "CameraCheckRunner"
+
+    idle_server.scheduled.clear()
+    await server.simulate_designer_workflow("one-wait")
+    await asyncio.gather(*idle_server.scheduled)
+    assert "run_checks" not in launched[-1]
+
+
+async def test_with_vision_off_a_run_goes_ahead_unchecked_unless_the_workflow_requires_the_check(idle_server, launched,
+                                                                                                monkeypatch):
+    idle_server.bravo.profile.vision.enabled = False
+    for policy in (None, "advise", "record", "off"):
+        _workflow_with_policy(monkeypatch, policy)
+        idle_server.scheduled.clear()
+        await server.execute_designer_workflow("one-wait")
+        await asyncio.gather(*idle_server.scheduled)
+        assert "run_checks" not in launched[-1], policy
+
+    _workflow_with_policy(monkeypatch, "require")
+    before = len(launched)
+    with pytest.raises(HTTPException) as refused:
+        await server.execute_designer_workflow("one-wait")
+    assert refused.value.status_code == 409 and "requires a camera deck check" in refused.value.detail
+    assert len(launched) == before and server._active_workflow_executor is None

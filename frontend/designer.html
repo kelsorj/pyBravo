@@ -1630,7 +1630,7 @@ body.protocol-preview-active:not(.protocol-compiled-preview) #viewport-float { d
 // maintaining by hand. It has to stay present for the rewrite to find it.
 import { RobotScene } from '/static/src/robot-scene.js?v=dev';
 import { createPhysicalDiagnosticView } from '/static/src/physical-diagnostic-view.js?v=dev';
-import { createEvidenceStrip } from '/static/src/run-evidence.js?v=dev';
+import { DECK_CHECK_POLICIES, createEvidenceStrip, describeCheck, showCheckHold } from '/static/src/run-evidence.js?v=dev';
 
 // Litegraph is loaded as a global via the script tag above
 const LiteGraph = window.LiteGraph;
@@ -5326,6 +5326,10 @@ function renderPropertiesPanel(node) {
     if (isTipsOff) {
         renderTipsOffInheritCard(body, node);
     }
+    if (node.type === 'flow/Start') {
+        renderStartChecksCard(body, node);
+        return;
+    }
 
     if (!node.properties || Object.keys(node.properties).length === 0) {
         if (!isTipsOff) {
@@ -8076,6 +8080,66 @@ function noteRunEvidence(data) {
     evidenceStrip.handle(data);
     // A new step or a new run means the last failure's picture no longer applies.
     if (data.type === 'workflow:node_start' || data.type === 'workflow:start') setTaskPromptPicture('');
+    if (data.type === 'workflow:check') {
+        const progress = document.getElementById('playback-progress');
+        if (progress) progress.textContent = describeCheck(data);
+    } else if (data.type === 'workflow:check_hold') {
+        // The run is held on a camera check. The answer goes back the same way
+        // as any operator prompt; stopping the run is a cancel.
+        checkHold = showCheckHold({
+            apiBase: API_BASE,
+            event: data,
+            onAnswer: (choice) => {
+                checkHold = null;
+                apiCall('/api/user_prompt_response', 'POST', {
+                    request_id: data.request_id, value: choice === 'abort' ? '' : choice, cancelled: choice === 'abort',
+                });
+            },
+        });
+    } else if ((data.type === 'workflow:complete' || data.type === 'workflow:error') && checkHold) {
+        // The run ended while held (stopped from elsewhere): there is nothing left to answer.
+        checkHold.close();
+        checkHold = null;
+    }
+}
+
+let checkHold = null;
+
+// The Start step's camera check setting. It is a property of the step, so a
+// protocol approval covers it.
+function renderStartChecksCard(body, node) {
+    const card = document.createElement('div');
+    card.style.cssText = 'display:grid;gap:6px;';
+    const label = document.createElement('label');
+    label.htmlFor = 'start-deck-check';
+    label.style.cssText = 'font-size: 9px; color: var(--text-dimmer);';
+    label.textContent = 'Camera deck check before a run on the instrument';
+    const select = document.createElement('select');
+    select.id = 'start-deck-check';
+    select.style.cssText = 'width: 100%; padding: 4px 8px; font-size: 11px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px; color: var(--text);';
+    for (const policy of DECK_CHECK_POLICIES) {
+        const option = document.createElement('option');
+        option.value = policy.value;
+        option.textContent = policy.label;
+        select.appendChild(option);
+    }
+    const current = String((node.properties || {}).deck_check || 'advise');
+    select.value = DECK_CHECK_POLICIES.some((policy) => policy.value === current) ? current : 'advise';
+    const detail = document.createElement('div');
+    detail.style.cssText = 'font-size: 11px; color: var(--text-dim); line-height: 1.4;';
+    const explain = () => {
+        const chosen = DECK_CHECK_POLICIES.find((policy) => policy.value === select.value);
+        detail.textContent = `${chosen.detail} Needs vision on and a camera whose position is solved, with a picture of the empty deck. The cameras see whether a position is occupied, not what is in it. Not used in simulation.`;
+    };
+    explain();
+    select.addEventListener('change', () => {
+        node.properties = node.properties || {};
+        node.properties.deck_check = select.value;
+        explain();
+        markActiveDirty();
+    });
+    card.append(label, select, detail);
+    body.appendChild(card);
 }
 
 // ── WebSocket Workflow Events ───────────────────────────────────────
@@ -8380,6 +8444,12 @@ let workflowWs = null;
 function hookWorkflowEvents() {
     const wsUrl = `ws://${location.hostname}:${location.port || 8000}/ws/state`;
     workflowWs = new WebSocket(wsUrl);
+    // A run may already be held on a camera check, asked while this page was
+    // closed or reloading. Show the question again so it can be answered.
+    workflowWs.onopen = async () => {
+        const pending = await apiCall('/api/workflows/pending-hold');
+        if (pending?.hold && !checkHold) noteRunEvidence(pending.hold);
+    };
     workflowWs.onmessage = (event) => {
         try {
             const data = JSON.parse(event.data);
@@ -8388,7 +8458,7 @@ function hookWorkflowEvents() {
                 noteRunEvidence(data);
                 // Picture announcements are for the strip alone; the run panel
                 // and its timeline never see them.
-                if (!data.type.startsWith('workflow:evidence')) {
+                if (!data.type.startsWith('workflow:evidence') && !data.type.startsWith('workflow:check')) {
                     console.log('Workflow event:', data);
                     handleWorkflowEvent(data);
                 }

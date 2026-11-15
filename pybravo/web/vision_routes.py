@@ -64,13 +64,15 @@ class CameraDiscoverRequest(BaseModel):
 
 def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[[], VisionServiceClient],
                         video_port: Callable[[], int | None] = lambda: None,
-                        scene: Callable[[], dict[str, Any]] | None = None) -> APIRouter:
+                        scene: Callable[[], dict[str, Any]] | None = None,
+                        deck_request: Callable[[], dict[str, Any]] | None = None) -> APIRouter:
     """Routes under ``/api/vision/cameras`` and ``/ws/vision``.
 
     ``require_enabled`` raises 404 when the active profile has vision off;
     ``client`` returns a client for the configured vision service;
     ``video_port`` returns the port of the separate video server, if one runs;
-    ``scene`` returns what the software believes is on the deck.
+    ``scene`` returns what the software believes is on the deck;
+    ``deck_request`` returns what a deck check asks the vision service.
     """
     router = APIRouter()
     meta = {"tags": ["Vision"]}
@@ -163,6 +165,39 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
     @router.delete("/api/vision/cameras/{camera_id}/calibration", summary="Forget a camera's position", **meta)
     async def delete_camera_calibration(camera_id: str) -> dict:
         return await _json(f"/cameras/{camera_id}/calibration", method="DELETE")
+
+    @router.get("/api/vision/cameras/{camera_id}/baseline", summary="Whether a camera has an empty-deck picture",
+                **meta)
+    async def camera_baseline(camera_id: str) -> dict:
+        """``exists`` and ``stale``: a picture older than the camera's solved position no longer applies."""
+        return await _json(f"/cameras/{camera_id}/baseline")
+
+    @router.post("/api/vision/cameras/{camera_id}/baseline", summary="Keep the current picture as the empty deck",
+                 **meta)
+    async def capture_camera_baseline(camera_id: str) -> dict:
+        """The deck must be empty and the head out of the camera's view when this is called."""
+        return await _json(f"/cameras/{camera_id}/baseline", method="POST", payload={}, timeout=15.0)
+
+    @router.delete("/api/vision/cameras/{camera_id}/baseline", summary="Remove a camera's empty-deck picture", **meta)
+    async def delete_camera_baseline(camera_id: str) -> dict:
+        return await _json(f"/cameras/{camera_id}/baseline", method="DELETE")
+
+    @router.get("/api/vision/cameras/{camera_id}/baseline/image", summary="A camera's empty-deck picture", **meta)
+    async def camera_baseline_image(camera_id: str) -> Response:
+        return await _image(f"/cameras/{camera_id}/baseline/image", timeout=5.0)
+
+    @router.post("/api/vision/checks/deck", summary="Compare the deck in view with the deck model now", **meta)
+    async def check_deck_now() -> dict:
+        """Asks the cameras whether each position looks occupied, and compares that with the deck model.
+
+        Each finding has ``verdict`` ``ok``, ``mismatch`` or ``unknown``, and ``cameras`` says why any
+        camera could not take part. Nothing is held or changed by this: it is the same check a run
+        makes before its first step, on demand. It sees whether a position is occupied, not what is in it.
+        """
+        require_enabled()
+        if deck_request is None:
+            raise HTTPException(status_code=503, detail="No deck model is available")
+        return await _json("/checks/deck", method="POST", payload=deck_request(), timeout=20.0)
 
     @router.get("/api/vision/cameras/{camera_id}/frame", summary="Get a buffered camera frame", **meta)
     async def camera_frame(camera_id: str, at: float | None = None, wait_ms: int = 0,

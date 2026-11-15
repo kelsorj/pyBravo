@@ -453,7 +453,12 @@ class WorkflowExecutor:
         physical_simulation: bool = False,
         capture_checkpoint: bool = False,
         checkpoint: dict[str, Any] | None = None,
+        run_checks: Any | None = None,
     ) -> None:
+        # Optional camera checks. They are consulted at fixed points and can
+        # only add a hold or stop the run; with none given, nothing changes.
+        self._run_checks = run_checks
+        self.pending_hold: dict[str, Any] | None = None
         if capture_checkpoint or checkpoint is not None:
             from pybravo.workflow.checkpoints import validate_checkpoint_workflow
 
@@ -1033,6 +1038,30 @@ class WorkflowExecutor:
         finally:
             self._user_prompts.pop(request_id, None)
 
+    async def request_hold(self, payload: dict[str, Any]) -> str:
+        """Hold the run for an operator's decision on a camera check.
+
+        Emits ``workflow:check_hold`` and waits. The answer arrives through
+        the same route as any operator prompt. Returns the operator's choice;
+        raises ``OperatorCancelled`` if they stop the run, or if it is aborted
+        while held. A hold can only delay or end a run: nothing here moves the
+        instrument, and no answer skips a step.
+        """
+        request_id = str(uuid.uuid4())
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._user_prompts[request_id] = fut
+        event = {"type": "workflow:check_hold", "request_id": request_id, **payload}
+        # Kept while unanswered, so a page opened or reloaded during the hold
+        # can still show it. Without this the run would wait on a question
+        # nobody could see.
+        self.pending_hold = event
+        await self._emit(event)
+        try:
+            return str(await fut)
+        finally:
+            self._user_prompts.pop(request_id, None)
+            self.pending_hold = None
+
     def resolve_user_prompt(
         self,
         request_id: str,
@@ -1312,6 +1341,10 @@ class WorkflowExecutor:
             await self._emit_vars_update(force=True)
             # Give the WebSocket client a moment to connect and receive events.
             await asyncio.sleep(0.3)
+            if self._run_checks is not None and not self._physical_simulation and not self._preview_animation:
+                # Before the first step of a real run. A check that is not
+                # accepted raises, which ends the run before anything moves.
+                await self._run_checks.before_run(self, start["id"])
             await self._walk(start["id"], 0)  # slot 0 = flow output
             await self._flush_step_emissions()
         except Exception as exc:

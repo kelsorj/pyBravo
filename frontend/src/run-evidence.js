@@ -57,6 +57,7 @@ export const VIEW_EVENT_TYPES = [
     'workflow:start', 'workflow:node_start', 'workflow:node_complete', 'workflow:task_aborted',
     'workflow:task_warning', 'workflow:script_error', 'workflow:error', 'workflow:complete',
     'workflow:evidence', 'workflow:evidence_gap', 'workflow:evidence_resumed',
+    'workflow:check', 'workflow:check_override',
     'engine:step_error', 'engine:error_action',
 ];
 
@@ -64,6 +65,7 @@ export const VIEW_EVENT_TYPES = [
 export function stepsFromEvents(events) {
     const steps = [];
     const gaps = [];
+    const checks = [];          // camera checks, in the order they were made
     const loose = [];           // pictures and clips that belong to no step
     const latestByNode = new Map();
     let current = null;
@@ -151,6 +153,17 @@ export function stepsFromEvents(events) {
                 }
                 break;
             }
+            case 'workflow:check':
+                checks.push({
+                    check: event.check, policy: event.policy, decision: event.decision, attempt: event.attempt || 1,
+                    summary: event.summary || {}, findings: event.findings || [], pictures: event.pictures || [],
+                    time, overridden: false,
+                });
+                break;
+            case 'workflow:check_override':
+                // The operator looked and chose to run anyway.
+                if (checks.length) checks[checks.length - 1].overridden = true;
+                break;
             case 'workflow:evidence_gap':
                 gaps.push({ camera: event.camera, reason: String(event.reason || ''), from: time, to: null });
                 break;
@@ -173,7 +186,7 @@ export function stepsFromEvents(events) {
                 break;
         }
     }
-    return { steps, gaps, loose, error, started, ended };
+    return { steps, gaps, checks, loose, error, started, ended };
 }
 
 // How far a picture is from the moment it stands for, in words.
@@ -387,10 +400,144 @@ export function createClipPlayer(container, { apiBase, runId, file }) {
     return { stop };
 }
 
+// ── Camera checks ────────────────────────────────────────────────────
+
+export const DECK_CHECK_POLICIES = [
+    { value: 'off', label: 'Off', detail: 'The cameras are not asked.' },
+    { value: 'record', label: 'Record only', detail: 'The check is made and kept with the run. It never holds the run.' },
+    { value: 'advise', label: 'Advise (default)', detail: 'A clear mismatch holds the run until you have looked and chosen. Anything the cameras could not judge is recorded and does not hold it.' },
+    { value: 'require', label: 'Require', detail: 'The run starts only when every position was seen and matched. A mismatch, a position that could not be checked, or cameras that cannot be reached all hold it, and it cannot be waved through.' },
+];
+
+const VERDICT_COLOURS = { ok: '#52d273', mismatch: '#f27a7a', unknown: '#f0c35b' };
+
+const CHOICE_LABELS = { continue: 'Run anyway', retry: 'Check again', abort: 'Stop the run' };
+
+// One line for the run panel about a finished check.
+export function describeCheck(event) {
+    const summary = event.summary || {};
+    const parts = [];
+    if (summary.mismatch) parts.push(`${summary.mismatch} not as expected`);
+    if (summary.unknown) parts.push(`${summary.unknown} could not be checked`);
+    if (summary.ok) parts.push(`${summary.ok} as expected`);
+    const what = parts.length ? parts.join(', ') : 'nothing was checked';
+    return `Camera deck check (${event.policy}): ${what}.`;
+}
+
+// What a finding says, for the list in the hold dialog.
+export function describeFinding(finding) {
+    const place = `Position ${finding.location}`;
+    if (finding.verdict === 'mismatch') {
+        return finding.observed === 'occupied'
+            ? `${place}: something is there. The deck model has nothing in it.`
+            : `${place}: looks empty. The deck model has ${finding.expected_label || 'labware'} there.`;
+    }
+    if (finding.verdict === 'unknown') return `${place}: could not be checked (${finding.reason || 'no reason given'}).`;
+    return `${place}: as expected.`;
+}
+
+// Findings worth an operator's attention first: mismatches, then unknowns.
+export function findingsToShow(findings) {
+    const order = { mismatch: 0, unknown: 1, ok: 2 };
+    return [...(findings || [])]
+        .filter((finding) => finding.verdict !== 'ok')
+        .sort((a, b) => (order[a.verdict] - order[b.verdict]) || (a.location - b.location));
+}
+
+// A picture a check judged from, with each position it looked at outlined:
+// green as expected, red not as expected, yellow could not tell.
+export function checkPicture({ apiBase, runId, picture, findings }) {
+    const frame = element('div', { style: 'position:relative;line-height:0;border-radius:6px;overflow:hidden;background:#000;' });
+    const image = element('img', {
+        src: runFileUrl(apiBase, runId, picture.file), alt: `What camera ${picture.camera} saw`,
+        style: 'display:block;width:100%;height:auto;',
+    });
+    const layer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    layer.setAttribute('preserveAspectRatio', 'none');
+    layer.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;';
+    image.addEventListener('load', () => {
+        layer.setAttribute('viewBox', `0 0 ${image.naturalWidth} ${image.naturalHeight}`);
+        for (const finding of findings || []) {
+            if (finding.camera !== picture.camera || !(finding.region_px || []).length) continue;
+            const colour = VERDICT_COLOURS[finding.verdict] || '#ffffff';
+            const outline = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+            outline.setAttribute('points', finding.region_px.map(([x, y]) => `${x},${y}`).join(' '));
+            outline.setAttribute('fill', 'none');
+            outline.setAttribute('stroke', colour);
+            outline.setAttribute('stroke-width', '2');
+            outline.setAttribute('vector-effect', 'non-scaling-stroke');
+            const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            const cx = finding.region_px.reduce((sum, point) => sum + point[0], 0) / finding.region_px.length;
+            const cy = finding.region_px.reduce((sum, point) => sum + point[1], 0) / finding.region_px.length;
+            label.setAttribute('x', cx);
+            label.setAttribute('y', cy);
+            label.setAttribute('fill', colour);
+            label.setAttribute('font-size', Math.max(14, image.naturalWidth / 40));
+            label.setAttribute('font-family', 'system-ui, sans-serif');
+            label.setAttribute('text-anchor', 'middle');
+            label.setAttribute('paint-order', 'stroke');
+            label.setAttribute('stroke', 'rgba(0,0,0,0.8)');
+            label.setAttribute('stroke-width', '3');
+            label.textContent = String(finding.location);
+            layer.append(outline, label);
+        }
+    });
+    frame.append(image, layer);
+    return frame;
+}
+
+// The dialog shown while a run is held on a camera check. `onAnswer` is called
+// once with 'continue', 'retry' or 'abort'. Only the choices the server offers
+// are shown: a required check never offers to run anyway.
+export function showCheckHold({ apiBase, event, onAnswer }) {
+    const existing = document.getElementById('check-hold-dialog');
+    if (existing) existing.remove();
+    const required = event.policy === 'require';
+    const answer = (choice) => {
+        overlay.remove();
+        onAnswer(choice);
+    };
+    const pictures = element('div', { style: 'display:grid;gap:8px;' });
+    for (const picture of event.pictures || []) {
+        if (!event.run_id) break;
+        pictures.append(
+            element('div', { text: `Camera ${picture.camera}. Not live: this is the picture the check judged from.`, style: 'font-size:11px;opacity:0.75;' }),
+            checkPicture({ apiBase, runId: event.run_id, picture, findings: event.findings }),
+        );
+    }
+    const buttons = element('div', { style: 'display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;' });
+    for (const choice of event.choices || ['retry', 'abort']) {
+        if (!CHOICE_LABELS[choice]) continue;
+        const primary = choice === 'retry';
+        buttons.append(element('button', {
+            type: 'button', text: CHOICE_LABELS[choice], 'data-choice': choice,
+            style: `padding:7px 14px;border-radius:6px;cursor:pointer;font:inherit;border:1px solid ${primary ? '#646cff' : '#4a4f6a'};`
+                + `background:${primary ? '#646cff' : '#262a40'};color:${choice === 'abort' ? '#ff9a9a' : '#fff'};`,
+            onclick: () => answer(choice),
+        }));
+    }
+    const overlay = element('div', {
+        id: 'check-hold-dialog', role: 'dialog', 'aria-modal': 'true',
+        style: 'position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;padding:20px;',
+    }, [
+        element('div', {
+            style: 'width:min(720px,100%);max-height:92vh;overflow:auto;background:#1a1b2b;color:#e7e9f4;border:1px solid #f0c35b;'
+                + 'border-radius:12px;padding:18px;display:grid;gap:12px;font-family:system-ui,sans-serif;',
+        }, [
+            element('div', { text: required ? 'Run held: the required camera check did not pass' : 'Run held: the camera sees something unexpected', style: 'font-size:16px;font-weight:600;color:#f0c35b;' }),
+            element('div', { text: event.message || '', style: 'font-size:13px;line-height:1.45;white-space:pre-wrap;' }),
+            pictures,
+            buttons,
+        ]),
+    ]);
+    document.body.append(overlay);
+    return { close: () => overlay.remove() };
+}
+
 if (typeof window !== 'undefined') {
     window.PyBravoRunEvidence = {
         runFileUrl, formatClock, statusLabel, taskLabel, describeRun, stepsFromEvents, describeOffset, phaseLabel,
-        pictureLabel,
+        pictureLabel, DECK_CHECK_POLICIES, describeCheck, describeFinding, findingsToShow, checkPicture, showCheckHold,
         showPicture, pictureTile, createEvidenceStrip, createClipPlayer, VIEW_EVENT_TYPES,
     };
 }

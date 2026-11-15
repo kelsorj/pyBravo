@@ -372,6 +372,57 @@ see [safety](safety.md).
 An unhandled error ends the run with an error event and leaves the status light
 signalling that attention is needed.
 
+## Camera checks
+
+With vision on, a run on the instrument can ask the cameras whether the deck
+looks the way the workflow expects before its first step.
+
+**What is checked.** For each deck position, whether it looks occupied or
+empty, compared with the deck the workflow sets up. Each camera compares the
+position with its own picture of the empty deck. The answer for a position is
+*as expected*, *not as expected*, or *could not be checked*.
+
+**What you choose.** Select the **Start** step and set **Camera deck check**:
+
+| Setting | What happens |
+|---|---|
+| Off | The cameras are not asked. |
+| Record only | The check is made and kept with the run. It never holds the run. |
+| Advise (the default) | A position that is clearly not as expected holds the run before it starts. You see what the camera saw and choose **Run anyway**, **Check again** or **Stop the run**. Positions that could not be checked are recorded and do not hold it. |
+| Require | The run starts only when every position was seen and matched. Anything not as expected, anything that could not be checked, or cameras that cannot be reached all hold it. There is no "run anyway": put the deck right and check again, or stop. If vision is off in the profile, a workflow set to Require will not start at all. |
+
+The setting is part of the workflow, so a protocol approval covers it:
+changing it changes the approved workflow.
+
+**What it needs.** For a camera to take part it must have a solved position and
+an empty-deck picture newer than that position (both on the Vision Calibration
+page; see [hardware setup](hardware-setup.md)), and it must be delivering
+pictures. A camera that does not qualify simply takes no part, and the check
+says why.
+
+**What it is and is not.**
+
+- It is an aid. It can hold a run or let you stop it. It cannot start a move,
+  skip a step, or replace an instrument sensor, and a pass does not make a run
+  safe.
+- It sees that *something* is in a position, not *what*. A plate where a tip
+  box belongs passes. Wrong labware of the right footprint is not caught.
+- It reports "could not be checked" rather than guess: a position hidden behind
+  a nearer one, under the head, too dark, or outside the picture. A low camera
+  in front of the deck usually sees only the front row.
+- Its thresholds were set on drawn pictures of known scenes, not on photographs.
+  Expect some false alarms and some misses until they are tuned on your setup,
+  and look at the deck yourself before you choose.
+- Simulated runs are not checked.
+
+A held run can also be stopped with the Designer's Stop button. If the page is
+closed or reloaded while a run is held, opening the Designer again brings the
+question back.
+
+Each check, its findings, the picture it judged from and the operator's choice
+are kept in [the record of the run](#the-record-of-a-run). To try the check
+without a run, use **Check Deck Now** on the Vision Calibration page.
+
 ## The record of a run
 
 Every run started from the Designer, simulated or on the instrument, is

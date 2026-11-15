@@ -167,3 +167,64 @@ async def test_with_no_camera_at_all_every_position_is_unknown(tmp_path, monkeyp
     assert result["cameras"] == []
     assert [(finding["verdict"], finding["reason"]) for finding in result["findings"]] == [
         ("unknown", "no camera is set up")] * 2
+
+
+# -- through the main server's routes ---------------------------------------------
+
+
+class ServiceClient:
+    """Stands in for the HTTP client: calls the vision service's own route functions."""
+
+    base_url = "http://vision.test"
+
+    def request_json(self, path, method="GET", payload=None, timeout=5.0):
+        import asyncio
+
+        if path == "/checks/deck":
+            return asyncio.run(hub_api.check_deck(payload))
+        camera_id = path.split("/")[2]
+        call = {"GET": hub_api.camera_baseline_get, "DELETE": hub_api.camera_baseline_delete,
+                "POST": hub_api.camera_baseline_capture}[method]
+        return asyncio.run(call(camera_id, payload) if method == "POST" else call(camera_id))
+
+
+async def test_the_main_server_asks_about_the_deck_model_as_it_stands(hub):
+    from pybravo.web import vision_routes
+
+    asked = []
+
+    def deck_request():
+        asked.append("deck model read")
+        return {"locations": ask(expected_occupied=(9,)), "exclude_boxes": []}
+
+    enabled = {"on": True}
+
+    def require_enabled():
+        if not enabled["on"]:
+            raise HTTPException(status_code=404, detail="Vision feature is disabled in the active profile")
+
+    router = vision_routes.build_camera_router(require_enabled=require_enabled, client=ServiceClient,
+                                               deck_request=deck_request)
+    routes = {(route.path, next(iter(route.methods))): route.endpoint for route in router.routes
+              if getattr(route, "methods", None)}
+
+    source = hub.get("top")
+    calibrate()
+    source.show(render.render(ABOVE, scene()))
+    saved = await routes[("/api/vision/cameras/{camera_id}/baseline", "POST")]("top")
+    assert saved["exists"] is True
+    assert (await routes[("/api/vision/cameras/{camera_id}/baseline", "GET")]("top"))["stale"] is False
+
+    found = by_location(await routes[("/api/vision/checks/deck", "POST")]())
+    assert asked == ["deck model read"]
+    assert found[9]["verdict"] == "mismatch" and found[9]["observed"] == "empty"      # model says a plate is there
+    assert found[1]["verdict"] == "ok"
+
+    assert (await routes[("/api/vision/cameras/{camera_id}/baseline", "DELETE")]("top"))["removed"] is True
+    found = by_location(await routes[("/api/vision/checks/deck", "POST")]())
+    assert {finding["verdict"] for finding in found.values()} == {"unknown"}
+
+    enabled["on"] = False
+    with pytest.raises(HTTPException) as off:
+        await routes[("/api/vision/checks/deck", "POST")]()
+    assert off.value.status_code == 404

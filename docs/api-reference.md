@@ -860,6 +860,30 @@ running or the camera has no frame.
 | DELETE `/api/vision/cameras/{id}/calibration` | Forget the camera's position |
 | GET `/api/vision/scene` | What the software believes is on the deck, for drawing over a picture |
 
+| GET `/api/vision/cameras/{id}/baseline` | Whether the camera has an empty-deck picture (`exists`) and whether it is older than the camera's solved position (`stale`) |
+| POST `/api/vision/cameras/{id}/baseline` | Keep the camera's current picture as the empty deck. `503` if the camera has no recent picture |
+| DELETE `/api/vision/cameras/{id}/baseline` | Remove it |
+| GET `/api/vision/cameras/{id}/baseline/image` | The picture itself |
+| POST `/api/vision/checks/deck` | Compare the deck in view with the deck model now, and return findings |
+
+**The deck check.** Each finding is `{check: "deck_occupancy", target, location, expected, observed,
+verdict, confidence, reason, camera, cameras, region_px, change}`. `verdict` is `ok`, `mismatch` or
+`unknown`; `observed` is `occupied`, `empty` or `unknown`. `cameras` in the response lists every camera
+with `usable` and, when it took no part, the `reason`. A position no camera could judge is `unknown`;
+the check never reports a pass it did not see. It detects that something is in a position, not what.
+
+During a run the same check is announced as events on `/ws/state` and kept in the run's record:
+
+| Event | Fields |
+|---|---|
+| `workflow:check` | `check`, `policy` (`record`, `advise` or `require`), `decision` (`pass` or `hold`), `summary` (counts of `ok`, `mismatch`, `unknown`), `findings`, `pictures` (`{camera, file}` in the run's folder), `attempt` |
+| `workflow:check_hold` | The run is waiting: `request_id`, `message`, `findings`, `pictures`, `choices` (`continue`, `retry`, `abort`; `continue` is never offered under `require`) |
+| `workflow:check_override` | The operator chose to run anyway |
+
+Answer a hold with `POST /api/user_prompt_response`: `{"request_id", "value": "retry"}` or
+`"continue"`, or `{"request_id", "cancelled": true}` to stop the run. `GET /api/workflows/pending-hold`
+returns a hold that is still waiting, for a page that opened after it was asked.
+
 **Solving a camera.** The body for `solve` and `PUT` is
 `{"width": 800, "height": 600, "points": [{"label": "...", "world": [x, y, z], "pixel": [u, v]}]}`,
 with at least four points; `focal_hint_px` fixes the focal length when it is known. `world` is in

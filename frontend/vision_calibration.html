@@ -457,6 +457,22 @@
             <button id="btn-pose-forget" class="secondary">Forget Saved Position</button>
           </div>
           <div id="pose-result" class="mono" style="margin-top:8px; white-space:pre-wrap;"></div>
+
+          <h2 style="margin-top:18px;">Empty Deck Picture</h2>
+          <p>
+            A camera check compares each deck position with a picture of the empty deck from the same camera.
+            Clear the deck, move the head out of the camera's view, then save the picture. Take it again after
+            solving the camera's position, and whenever the lighting changes for good.
+            The check sees whether a position is occupied, not what is in it, and it reports
+            "could not be checked" for anything it cannot see clearly.
+          </p>
+          <div class="actions" style="flex-wrap:wrap;">
+            <button id="btn-baseline-save">Save Empty Deck Picture</button>
+            <button id="btn-baseline-forget" class="secondary">Remove It</button>
+            <button id="btn-deck-check" class="secondary">Check Deck Now</button>
+          </div>
+          <div id="baseline-status" class="preview-label" style="margin-top:6px;"></div>
+          <div id="deck-check-result" class="mono" style="margin-top:8px; white-space:pre-wrap;"></div>
         </div>
 
         <div class="card">
@@ -944,6 +960,7 @@
   <script type="module">
     // ---- Camera position: mark known points in a picture, solve, save ----
     import { drawShapes, headReferencePoint, overlayShapes } from '/static/src/camera-overlay.js?v=1';
+    import { describeFinding } from '/static/src/run-evidence.js?v=1';
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const el = (id) => document.getElementById(id);
@@ -1051,6 +1068,66 @@
       say(saved.calibrated
         ? `Saved position: ${saved.calibration.quality} fit, ${saved.calibration.rms_px.toFixed(1)} px, ${saved.calibration.points.length} points.`
         : 'No saved position for this camera.');
+      await showBaseline();
+    }
+
+    // ---- The empty-deck picture a camera check compares against ----
+
+    async function showBaseline() {
+      const cameraId = el('pose-camera').value;
+      const status = el('baseline-status');
+      if (!cameraId) { status.textContent = ''; return; }
+      try {
+        const baseline = await getJson(`/api/vision/cameras/${encodeURIComponent(cameraId)}/baseline`);
+        status.textContent = !baseline.exists ? 'This camera has no empty-deck picture yet.'
+          : baseline.stale ? 'The empty-deck picture is older than the camera\'s solved position. Take it again.'
+          : `Empty-deck picture saved ${new Date(baseline.captured_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.`;
+      } catch (error) {
+        status.textContent = `Not available: ${error.message}`;
+      }
+    }
+
+    async function saveBaseline() {
+      const cameraId = el('pose-camera').value;
+      if (!cameraId) return;
+      if (!window.confirm('Is the deck completely empty, and the head out of this camera\'s view? The picture taken now becomes what "empty" looks like.')) return;
+      try {
+        await getJson(`/api/vision/cameras/${encodeURIComponent(cameraId)}/baseline`, { method: 'POST' });
+      } catch (error) {
+        el('baseline-status').textContent = `Not saved: ${error.message}`;
+        return;
+      }
+      await showBaseline();
+    }
+
+    async function forgetBaseline() {
+      const cameraId = el('pose-camera').value;
+      if (!cameraId) return;
+      if (!window.confirm('Remove this camera\'s empty-deck picture? It cannot take part in deck checks until another is saved.')) return;
+      try {
+        await getJson(`/api/vision/cameras/${encodeURIComponent(cameraId)}/baseline`, { method: 'DELETE' });
+      } catch (error) {
+        el('baseline-status').textContent = `Not changed: ${error.message}`;
+        return;
+      }
+      await showBaseline();
+    }
+
+    async function checkDeckNow() {
+      const out = el('deck-check-result');
+      out.textContent = 'Checking…';
+      try {
+        const result = await getJson('/api/vision/checks/deck', { method: 'POST' });
+        const lines = result.findings.map(describeFinding);
+        for (const camera of result.cameras || []) {
+          if (!camera.usable) lines.push(`Camera ${camera.camera} took no part: ${camera.reason}.`);
+        }
+        if (!(result.cameras || []).length) lines.push('No camera is set up.');
+        lines.push('This compares the cameras\' view with the deck model. It sees whether a position is occupied, not what is in it.');
+        out.textContent = lines.join('\n');
+      } catch (error) {
+        out.textContent = `Could not check: ${error.message}`;
+      }
     }
 
     async function takePicture() {
@@ -1175,6 +1252,9 @@
     el('btn-pose-solve').addEventListener('click', solve);
     el('btn-pose-save').addEventListener('click', save);
     el('btn-pose-forget').addEventListener('click', forget);
+    el('btn-baseline-save').addEventListener('click', saveBaseline);
+    el('btn-baseline-forget').addEventListener('click', forgetBaseline);
+    el('btn-deck-check').addEventListener('click', checkDeckNow);
     loadCameras();
   </script>
 </body>

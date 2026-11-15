@@ -93,8 +93,8 @@
 
   <script type="module">
     import {
-      VIEW_EVENT_TYPES, createClipPlayer, describeRun, formatClock, phaseLabel, pictureLabel, pictureTile,
-      stepsFromEvents, taskLabel,
+      VIEW_EVENT_TYPES, checkPicture, createClipPlayer, describeCheck, describeFinding, describeRun, findingsToShow,
+      formatClock, phaseLabel, pictureLabel, pictureTile, stepsFromEvents, taskLabel,
     } from '/static/src/run-evidence.js?v=dev';
 
     const API_BASE = window.location.origin;
@@ -179,6 +179,31 @@
       return card;
     }
 
+    // A camera check made before the run: what was asked, what was found, and what was decided.
+    function renderCheck(check, runId) {
+        const card = make('div', `step ${check.decision === 'hold' ? 'failed' : ''}`);
+        const head = make('div', 'step-head');
+        head.append(make('span', 'title', describeCheck(check)));
+        const outcome = check.decision !== 'hold' ? ['ok', 'Passed']
+          : check.overridden ? ['failed', 'Held, then run anyway by the operator'] : ['failed', 'Held'];
+        head.append(make('span', `chip ${outcome[0]}`, outcome[1]));
+        card.append(head);
+        const problems = findingsToShow(check.findings);
+        if (problems.length) {
+          const list = make('ul');
+          list.style.cssText = 'margin:8px 0 0; padding-left:18px; font-size:13px; display:grid; gap:3px;';
+          for (const finding of problems) list.append(make('li', '', describeFinding(finding)));
+          card.append(list);
+        }
+        for (const picture of check.pictures) {
+          const holder = make('div', 'clip');
+          holder.append(make('div', 'caption', `What camera ${picture.camera} saw. Green: as expected. Red: not as expected. Yellow: could not tell.`));
+          holder.append(checkPicture({ apiBase: API_BASE, runId, picture, findings: check.findings }));
+          card.append(holder);
+        }
+        return card;
+    }
+
     function renderClip(clip, runId) {
       const box = make('div', 'clip');
       box.append(make('div', 'caption', `Clip around the failure · ${clip.camera} · ${clip.frames} frames`));
@@ -238,6 +263,7 @@
           : 'No pictures: vision was off, or no camera was running, when this run started.'));
       }
       const steps = make('div', 'steps');
+      for (const check of view.checks) steps.append(renderCheck(check, record.id));
       view.steps.forEach((step, index) => steps.append(renderStep(step, index + 1, record.id)));
       if (!view.steps.length) steps.append(make('div', 'empty', 'This run recorded no steps.'));
       for (const clip of view.loose.filter((item) => item.frames !== undefined)) steps.append(renderClip(clip, record.id));

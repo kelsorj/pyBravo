@@ -117,6 +117,12 @@ that can break a machine.
 - **The deck model is software state.** Nothing physically senses whether a
   plate is where the software believes it is, unless you have the optional
   camera-based deck verification configured.
+- **Camera checks are an aid, never an interlock.** A camera check can hold a
+  run before it starts, or let you stop it. It cannot start a move, skip a step
+  or stand in for a sensor, and a passed check does not make a run safe. It
+  sees whether a deck position is occupied, not what occupies it, so the wrong
+  labware with the right footprint passes. Its thresholds have not been tuned
+  on photographs of a real deck. Treat a finding as a reason to look.
 - **Run pictures are a record, not a safeguard.** Cameras picture each step of a
   run and keep a clip around a failure. Nothing looks at those pictures while
   the run is going: they do not detect a problem, hold a step or stop motion.

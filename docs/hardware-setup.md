@@ -641,6 +641,13 @@ this once per camera, and again whenever a camera is moved or refocused.
    good. A fit worse than 12 pixels on average cannot be saved.
 7. Press **Save Position**.
 
+8. For the camera to take part in deck checks, save its **empty-deck picture**
+   on the same card: clear the deck completely, move the head out of the
+   camera's view, and press **Save Empty Deck Picture**. A check compares each
+   position with this picture. Take it again after solving the position again,
+   and whenever the lighting changes for good. **Check Deck Now** then shows
+   what the cameras make of the deck as it stands.
+
 To see the result, switch on **Draw the expected deck over each picture** on
 the same page, or in the control panel's Config tab under Cameras. Each pad and
 each piece of labware in the deck model is outlined where it should appear, and

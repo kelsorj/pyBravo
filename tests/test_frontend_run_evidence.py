@@ -84,7 +84,7 @@ def test_a_run_that_stops_on_an_error_or_has_nothing_in_it_is_still_readable():
     assert stopped["steps"][0]["status"] == "failed" and stopped["steps"][0]["error"] == stopped["error"]
     for nothing in ([], None):
         assert _evidence("evidence.stepsFromEvents(data)", nothing) == {
-            "steps": [], "gaps": [], "loose": [], "error": None, "started": None, "ended": None}
+            "steps": [], "gaps": [], "checks": [], "loose": [], "error": None, "started": None, "ended": None}
     # A clip with no step to belong to is kept, not dropped.
     loose = _evidence("evidence.stepsFromEvents(data)", [EVENTS[8]])
     assert loose["loose"][0]["file"] == "clips/000004/side/index.json"
@@ -147,13 +147,98 @@ def test_runs_page_script_is_valid_javascript(tmp_path):
 
 def test_designer_shows_run_pictures_under_the_scrubber_and_in_the_operator_prompt():
     designer = (ROOT / "frontend" / "designer.html").read_text(encoding="utf-8")
-    assert "import { createEvidenceStrip } from '/static/src/run-evidence.js?v=" in designer
+    assert "createEvidenceStrip" in designer and "from '/static/src/run-evidence.js?v=" in designer
     assert designer.index('id="scrubber-container"') < designer.index('id="evidence-strip"')
     assert 'id="task-prompt-picture"' in designer and "It is not live." in designer
     # Every workflow event reaches the strip, and picture announcements go no further:
     # the run panel and its timeline are untouched by them.
     socket = designer.split("workflowWs.onmessage = (event) => {", 1)[1][:900]
     assert socket.index("noteRunEvidence(data);") < socket.index("handleWorkflowEvent(data);")
-    assert "if (!data.type.startsWith('workflow:evidence'))" in socket
+    assert "if (!data.type.startsWith('workflow:evidence') && !data.type.startsWith('workflow:check'))" in socket
     handler = designer.split("function handleWorkflowEvent(data) {", 1)[1].split("\n}\n", 1)[0]
     assert "evidence" not in handler.lower()
+
+
+# -- camera checks ---------------------------------------------------------------
+
+FINDINGS = [
+    {"location": 2, "verdict": "ok", "observed": "occupied", "expected": "occupied", "expected_label": "Plate"},
+    {"location": 9, "verdict": "unknown", "observed": "unknown", "reason": "hidden behind position 6"},
+    {"location": 5, "verdict": "mismatch", "observed": "occupied", "expected": "empty", "expected_label": ""},
+    {"location": 3, "verdict": "mismatch", "observed": "empty", "expected": "occupied", "expected_label": "Tip box"},
+]
+
+
+@needs_node
+def test_a_held_check_lists_what_is_wrong_first_and_leaves_out_what_is_fine():
+    shown = _evidence("evidence.findingsToShow(data).map(evidence.describeFinding)", FINDINGS)
+    assert shown == [
+        "Position 3: looks empty. The deck model has Tip box there.",
+        "Position 5: something is there. The deck model has nothing in it.",
+        "Position 9: could not be checked (hidden behind position 6).",
+    ]
+    assert _evidence("evidence.findingsToShow(null)") == []
+
+
+@needs_node
+def test_a_finished_check_is_summarised_in_one_line():
+    assert _evidence("data.map(evidence.describeCheck)", [
+        {"policy": "advise", "summary": {"ok": 7, "mismatch": 1, "unknown": 1}},
+        {"policy": "record", "summary": {"ok": 9, "mismatch": 0, "unknown": 0}},
+        {"policy": "require", "summary": {"ok": 0, "mismatch": 0, "unknown": 0}},
+    ]) == [
+        "Camera deck check (advise): 1 not as expected, 1 could not be checked, 7 as expected.",
+        "Camera deck check (record): 9 as expected.",
+        "Camera deck check (require): nothing was checked.",
+    ]
+
+
+@needs_node
+def test_the_policies_offered_are_the_ones_the_server_understands():
+    from pybravo.web import camera_checks
+
+    offered = _evidence("evidence.DECK_CHECK_POLICIES")
+    assert [policy["value"] for policy in offered] == list(camera_checks.POLICIES)
+    default = next(policy for policy in offered if "default" in policy["label"])
+    assert default["value"] == camera_checks.DEFAULT_POLICY
+    assert "cannot be waved through" in next(p for p in offered if p["value"] == "require")["detail"]
+
+
+def test_the_designer_holds_on_a_check_and_sets_the_policy_on_the_start_step():
+    designer = (ROOT / "frontend" / "designer.html").read_text(encoding="utf-8")
+    note = designer.split("function noteRunEvidence(data) {", 1)[1].split("\n}\n", 1)[0]
+    assert "data.type === 'workflow:check_hold'" in note and "showCheckHold(" in note
+    # Stopping the run from the dialog is a cancel, never an empty "continue".
+    assert "cancelled: choice === 'abort'" in note
+    assert "if (node.type === 'flow/Start') {" in designer and "renderStartChecksCard(body, node);" in designer
+    card = designer.split("function renderStartChecksCard(body, node) {", 1)[1].split("\n}\n", 1)[0]
+    assert "node.properties.deck_check = select.value;" in card and "markActiveDirty();" in card
+
+
+def test_the_hold_dialog_only_offers_what_the_server_offers():
+    module = MODULE.read_text(encoding="utf-8")
+    dialog = module.split("export function showCheckHold(", 1)[1]
+    assert "for (const choice of event.choices || ['retry', 'abort'])" in dialog
+    assert "Not live" in dialog
+
+
+@needs_node
+def test_a_run_record_shows_each_check_what_it_decided_and_whether_it_was_run_anyway():
+    events = [
+        {"type": "workflow:start", "run_seq": 1, "run_time": 10.0},
+        {"type": "workflow:check", "run_seq": 2, "run_time": 10.5, "check": "deck", "policy": "advise",
+         "decision": "hold", "attempt": 1, "summary": {"ok": 8, "mismatch": 1, "unknown": 0},
+         "findings": FINDINGS, "pictures": [{"camera": "top", "file": "checks/0001-top.jpg"}]},
+        {"type": "workflow:check_override", "run_seq": 3, "run_time": 20.0, "check": "deck", "policy": "advise"},
+        {"type": "workflow:node_start", "run_seq": 4, "run_time": 20.5, "node_id": 2, "task_name": "liquid/Aspirate"},
+    ]
+    view = _evidence("evidence.stepsFromEvents(data)", events)
+    (check,) = view["checks"]
+    assert check["decision"] == "hold" and check["overridden"] is True and check["policy"] == "advise"
+    assert check["pictures"] == [{"camera": "top", "file": "checks/0001-top.jpg"}] and len(check["findings"]) == 4
+    assert len(view["steps"]) == 1
+    wanted = _evidence("evidence.VIEW_EVENT_TYPES")
+    assert "workflow:check" in wanted and "workflow:check_override" in wanted
+    page = (ROOT / "frontend" / "runs.html").read_text(encoding="utf-8")
+    assert "for (const check of view.checks) steps.append(renderCheck(check, record.id));" in page
+    assert "Held, then run anyway by the operator" in page
