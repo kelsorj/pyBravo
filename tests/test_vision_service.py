@@ -55,9 +55,20 @@ async def test_calibration_run_captures_reference_snapshot(tmp_path, monkeypatch
     assert response["calibration"]["image_height"] == 480
 
 
+def _no_camera(monkeypatch):
+    """No calibration and no camera, whatever this machine's own untracked files hold."""
+    monkeypatch.setattr(vision_service, "load_calibration", lambda: None)
+
+    def unavailable():
+        raise RuntimeError("no camera attached")
+
+    monkeypatch.setattr(vision_service, "_get_camera", unavailable)
+
+
 async def test_verify_returns_slot_report_shape(tmp_path, monkeypatch):
     calibration_path = tmp_path / "vision_calibration.yaml"
     monkeypatch.setattr(vision_service, "_CALIBRATION_PATH", calibration_path)
+    _no_camera(monkeypatch)
 
     response = await vision_service.verify(
         vision_service.VerifyRequest(
@@ -73,7 +84,45 @@ async def test_verify_returns_slot_report_shape(tmp_path, monkeypatch):
     assert response["ok"] is True
     assert response["report"]["summary"]["slot_count"] == 2
     assert response["report"]["slots"][0]["expected_labware"]["name"] == "Plate A"
-    assert response["report"]["slots"][1]["status"] == "empty_ok"
+    # No camera looked at the deck, so nothing is vouched for: not the expected plate,
+    # and not the position expected to be empty either.
+    assert [slot["status"] for slot in response["report"]["slots"]] == ["unknown", "unknown"]
+    assert response["report"]["slots"][1]["confidence"] == 0.0
+    assert response["report"]["summary"]["pass"] is False and response["report"]["summary"]["checked"] is False
+
+
+async def test_an_empty_planned_deck_does_not_pass_when_no_camera_looked(tmp_path, monkeypatch):
+    """The old report called every unexamined empty position correct, so this passed with no camera."""
+    monkeypatch.setattr(vision_service, "_CALIBRATION_PATH", tmp_path / "vision_calibration.yaml")
+    _no_camera(monkeypatch)
+    response = await vision_service.verify(vision_service.VerifyRequest(expected_scene={
+        "machine_id": "BRAVO-1",
+        "slots": [{"location": location, "expected_labware": None} for location in range(1, 10)],
+    }))
+    summary = response["report"]["summary"]
+    assert summary["pass"] is False and summary["checked"] is False
+    assert {slot["status"] for slot in response["report"]["slots"]} == {"unknown"}
+
+
+async def test_the_saved_reference_photo_is_never_verified_as_if_it_were_the_deck(monkeypatch):
+    """With no depth camera the service shows its saved photo. Detecting on that photo is not a check."""
+    from types import SimpleNamespace
+
+    from pybravo.vision.camera import StaticImageSource
+
+    calibration = SimpleNamespace(is_complete=lambda: True, depth_baselines={n: 1.0 for n in range(1, 10)}, rois={})
+    monkeypatch.setattr(vision_service, "load_calibration", lambda: calibration)
+    detected = []
+    saved_photo = StaticImageSource("saved-reference.png")
+    saved_photo.capture = lambda: detected.append("captured") or SimpleNamespace()
+    monkeypatch.setattr(vision_service, "_get_camera", lambda: saved_photo)
+    monkeypatch.setattr(vision_service, "detect_occupancy", lambda frame, cal: detected.append("detected"))
+    monkeypatch.delenv("PYBRAVO_VISION_STATIC_IMAGE", raising=False)
+
+    report = vision_service._verify_scene({"slots": [{"location": 1, "expected_labware": None}]})
+    assert detected == []                                            # the photo was not analysed at all
+    assert report["summary"]["pass"] is False and report["summary"]["live"] is False
+    assert report["slots"][0]["status"] == "unknown"
 
 
 async def test_status_prefers_live_camera_state_over_saved_snapshot(tmp_path, monkeypatch):

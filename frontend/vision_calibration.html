@@ -668,7 +668,7 @@
       } else if (!uiState.cameraFound) {
         headline.textContent = 'Camera Not Detected';
         headline.className = 'state-headline warn';
-        help.textContent = 'The SDK is available, but the Femto Bolt has not been detected yet.';
+        help.textContent = 'No depth camera is attached. Any picture shown under Live Preview is the saved reference photo, not the deck as it is now, and deck verification cannot run.';
       } else if (!uiState.calibrationLoaded) {
         headline.textContent = 'Camera Detected, Not Calibrated';
         headline.className = 'state-headline warn';
@@ -696,7 +696,10 @@
         uiState.featureEnabled = true;
         uiState.serviceReachable = true;
         uiState.sdkLoaded = Boolean(sdkStatus.sdk_available);
-        uiState.cameraFound = liveCamera.camera_available === true;
+        // The saved reference photo standing in for an absent depth camera is
+        // not a camera. Calling it one put "Camera found" and "Ready to Verify"
+        // on a page with no camera attached.
+        uiState.cameraFound = liveCamera.camera_available === true && liveCamera.mode !== 'static_image';
         uiState.calibrationLoaded = Boolean(cal.rois_complete);
         uiState.baselinesLoaded = Number(cal.baselines_defined || 0) === 9;
         setText('vision-status', JSON.stringify(data, null, 2));

@@ -4488,8 +4488,14 @@ document.getElementById('btn-vision-verify')?.addEventListener('click', async ()
     const report = res?.report;
     if (!report?.summary) return;
     const summary = report.summary;
+    const slots = report.slots || [];
+    const count = (status) => slots.filter((slot) => slot.status === status).length;
+    if (summary.checked === false) {
+        // Nothing was looked at. Say so plainly; this is not a result.
+        log('Deck verification did not run: no camera looked at the deck. Nothing was checked.', 'error');
+    }
     log(
-        `Deck verification ${summary.status}: ${summary.slot_count} slot(s), ${summary.unknown_slots} unknown, ${summary.empty_ok_slots} empty OK`,
+        `Deck verification ${summary.status}: ${summary.slot_count} slot(s), ${count('unknown')} unknown, ${count('empty_ok')} empty OK`,
         summary.pass ? 'success' : 'info',
     );
     for (const slot of report.slots || []) {

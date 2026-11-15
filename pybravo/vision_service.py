@@ -357,13 +357,21 @@ def _verify_scene(expected_scene: dict[str, Any]) -> dict[str, Any]:
     expected_slot_map = {slot.get("location"): slot for slot in slots if slot.get("location") is not None}
     slot_reports: list[dict[str, Any]] = []
 
-    # Try to get a live frame for detection
+    # Detection runs on a live frame. With no depth camera attached the
+    # service falls back to the saved reference photo so the page has
+    # something to show; detecting on that photo would "verify" a picture of
+    # the past. It is only analysed when a still image was asked for by name
+    # (PYBRAVO_VISION_STATIC_IMAGE, for development), and even then the result
+    # is marked as not live and cannot pass.
     detection_report = None
+    live = False
     if calibration and calibration.is_complete() and baselines_ready:
         try:
             source = _get_camera()
-            frame = source.capture()
-            detection_report = detect_occupancy(frame, calibration)
+            live = not isinstance(source, StaticImageSource)
+            if live or os.getenv("PYBRAVO_VISION_STATIC_IMAGE"):
+                frame = source.capture()
+                detection_report = detect_occupancy(frame, calibration)
         except Exception as e:
             logger.warning("Could not capture for verification: %s", e)
 
@@ -436,20 +444,28 @@ def _verify_scene(expected_scene: dict[str, Any]) -> dict[str, Any]:
                 })
                 continue
 
-        # Fallback: no detection available
+        # Nothing looked at this position. That is "unknown" whether or not
+        # labware is expected there: reporting an unexamined empty position as
+        # correct let an empty planned deck pass with no camera at all.
         slot_reports.append({
             "location": location,
-            "status": "unknown" if occupied_expected else "empty_ok",
-            "confidence": 0.0 if occupied_expected else 1.0,
+            "status": "unknown",
+            "confidence": 0.0,
             "expected_labware": expected,
             "expected_class": expected_class,
             "observed_labware": None,
-            "reason": "Camera verification not yet available" if occupied_expected else "No expected labware",
+            "reason": ("Camera verification not yet available" if occupied_expected
+                       else "No camera check ran, so this position was not looked at"),
         })
 
     summary = {
-        "pass": all(s["status"] in ("present", "empty_ok") for s in slot_reports),
-        "status": "verified" if detection_report else ("needs_baselines" if calibration and calibration.is_complete() and not baselines_ready else "needs_review"),
+        # A deck no live camera looked at has not passed.
+        "pass": live and bool(detection_report) and all(s["status"] in ("present", "empty_ok") for s in slot_reports),
+        "checked": live and bool(detection_report),
+        "live": live,
+        "status": ("verified" if detection_report and live else "static_image" if detection_report
+                   else "needs_baselines" if calibration and calibration.is_complete() and not baselines_ready
+                   else "needs_review"),
         "calibrated": calibration is not None and calibration.is_complete(),
         "baselines_ready": baselines_ready,
         "slot_count": len(slot_reports),
