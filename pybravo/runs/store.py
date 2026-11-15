@@ -173,16 +173,19 @@ class RunStore:
         """Runs, newest first."""
         if not self.root.is_dir():
             return []
+        # The id only resolves to a second, so runs are ordered by their start
+        # time. Ids narrow the search first: they sort by second.
         ids = sorted((entry.name for entry in self.root.iterdir() if RUN_ID.fullmatch(entry.name)), reverse=True)
-        runs = []
+        runs: list[dict[str, Any]] = []
         for run_id in ids:
+            if len(runs) >= limit and run_id[:15] != runs[-1]["id"][:15]:
+                break
             try:
                 runs.append(self.get(run_id))
             except (KeyError, OSError, ValueError):
                 continue
-            if len(runs) >= limit:
-                break
-        return runs
+        runs.sort(key=_started, reverse=True)
+        return runs[:limit]
 
     def events(self, run_id: str, after: int = 0, limit: int = 5000,
                types: set[str] | None = None) -> list[dict[str, Any]]:
@@ -228,15 +231,21 @@ class RunStore:
         if not self.root.is_dir() or (max_bytes <= 0 and max_age_s <= 0):
             return []
         now = time.time()
-        sizes: list[tuple[str, int, float]] = []
-        for entry in sorted(self.root.iterdir(), key=lambda item: item.name, reverse=True):
+        sizes: list[tuple[float, str, int, float]] = []
+        for entry in self.root.iterdir():
             if not RUN_ID.fullmatch(entry.name) or not entry.is_dir():
                 continue
             size = sum(item.stat().st_size for item in entry.rglob("*") if item.is_file())
-            sizes.append((entry.name, size, entry.stat().st_mtime))
+            modified = entry.stat().st_mtime
+            try:
+                started = _started(_read_json(entry / "run.json"))
+            except (OSError, ValueError):
+                started = modified
+            sizes.append((started, entry.name, size, modified))
+        sizes.sort(reverse=True)
         removed: list[str] = []
         kept_bytes = 0
-        for run_id, size, modified in sizes:  # newest first
+        for _, run_id, size, modified in sizes:  # newest first
             too_old = max_age_s > 0 and now - modified > max_age_s
             too_much = max_bytes > 0 and kept_bytes + size > max_bytes
             if (too_old or too_much) and not self.is_active(run_id):
@@ -250,6 +259,13 @@ class RunStore:
         if removed:
             logger.info("Removed %d old run folder(s) past the retention limits", len(removed))
         return removed
+
+
+def _started(meta: dict[str, Any]) -> float:
+    try:
+        return float(meta.get("started_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _fallback(value: Any) -> Any:

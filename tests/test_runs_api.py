@@ -37,8 +37,7 @@ async def test_runs_are_listed_newest_first_with_how_they_ended(api):
     first = _finished_run(store, workflow_name="First")
     second = _finished_run(store, workflow_name="Second")
     listed = await routes[("/api/runs", "GET")]()
-    assert {run["id"] for run in listed["runs"]} == {first, second}
-    assert [run["id"] for run in listed["runs"]] == sorted([first, second], reverse=True)
+    assert [run["id"] for run in listed["runs"]] == [second, first]
     assert all(run["status"] == "completed" and run["events"] == 4 for run in listed["runs"])
     assert len((await routes[("/api/runs", "GET")](limit=1))["runs"]) == 1
     assert (await routes[("/api/runs/{run_id}", "GET")](second))["workflow_name"] == "Second"

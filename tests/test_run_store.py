@@ -35,9 +35,9 @@ def test_runs_are_listed_newest_first_and_ids_do_not_collide(tmp_path):
     store = RunStore(tmp_path)
     runs = [store.create(kind="workflow", number=number) for number in range(5)]
     assert len({run.id for run in runs}) == 5
-    listed = [record["id"] for record in store.list()]
-    assert listed == sorted(listed, reverse=True) and set(listed) == {run.id for run in runs}
-    assert len(store.list(limit=2)) == 2
+    # All five start within one second, so their ids alone cannot order them.
+    assert [record["id"] for record in store.list()] == [run.id for run in reversed(runs)]
+    assert [record["id"] for record in store.list(limit=2)] == [runs[4].id, runs[3].id]
     assert RunStore(tmp_path / "nothing-here").list() == []
 
 
