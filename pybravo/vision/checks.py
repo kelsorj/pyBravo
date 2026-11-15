@@ -1,0 +1,225 @@
+"""Looking at a camera picture to see whether the deck is as the software expects.
+
+The method is deliberately simple and says so when it cannot tell. Each deck
+position has a region in the picture, found from the camera's solved position.
+That region is compared with the same region in a reference picture of the
+empty deck: much the same means empty, clearly different means something is
+there. In between, or whenever the comparison cannot be trusted (too dark,
+hidden, too small, no reference), the answer is ``unknown``, never a guess.
+
+A check produces findings. It never decides what happens next: that is policy,
+and it belongs to the caller.
+
+Limits worth knowing:
+
+- It detects that *something* is in a position, not what it is. A plate where a
+  tip box should be passes. Height and labware class need a depth camera.
+- A position hidden behind a nearer one, as a low side camera sees the back
+  rows, is reported as unknown, not as empty.
+- Thresholds were set on synthetic pictures. On real pictures expect to tune
+  them; until then treat a finding as a prompt to look, not as a fact.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import cv2
+import numpy as np
+
+from pybravo.vision import projection
+
+# Below this much change a region looks like its reference; above the second,
+# it clearly does not. Between the two the check will not say.
+SAME_BELOW = 0.22
+DIFFERENT_ABOVE = 0.45
+
+MIN_REGION_PIXELS = 200
+MIN_VISIBLE_FRACTION = 0.5
+MIN_UNHIDDEN_FRACTION = 0.4
+TOO_DARK = 14.0
+TOO_BRIGHT = 247.0
+
+
+@dataclass
+class RegionComparison:
+    """How a region of the current picture differs from the same region of a reference."""
+
+    change: float | None        # 0 the same, 1 entirely different; None when it cannot be judged
+    reason: str
+    pixels: int = 0
+    brightness: float = 0.0
+
+
+def decode(jpeg: bytes) -> np.ndarray | None:
+    """A BGR picture from JPEG bytes, or None if they are not a picture."""
+    image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    return image if image is not None and image.size else None
+
+
+def polygon_mask(shape: tuple[int, int], polygon: Any) -> np.ndarray:
+    mask = np.zeros(shape, np.uint8)
+    points = np.round(np.asarray(polygon, dtype=float)).astype(np.int32)
+    if len(points) >= 3:
+        cv2.fillPoly(mask, [points], 255)
+    return mask
+
+
+def _grey(image: np.ndarray) -> np.ndarray:
+    grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    # A little blur makes the comparison tolerant of sensor noise and of a
+    # camera that has moved by a pixel or two.
+    return cv2.GaussianBlur(grey, (0, 0), 2.0)
+
+
+def compare_region(reference: np.ndarray, current: np.ndarray, mask: np.ndarray) -> RegionComparison:
+    """Compare the masked region of two pictures from the same fixed camera."""
+    if reference.shape != current.shape:
+        return RegionComparison(None, "the picture is a different size from the reference")
+    selected = mask > 0
+    pixels = int(selected.sum())
+    if pixels < MIN_REGION_PIXELS:
+        return RegionComparison(None, "too little of it shows in the picture", pixels)
+    reference_grey, current_grey = _grey(reference), _grey(current)
+    brightness = float(current_grey[selected].mean())
+    if brightness < TOO_DARK:
+        return RegionComparison(None, "the picture is too dark there", pixels, brightness)
+    if brightness > TOO_BRIGHT:
+        return RegionComparison(None, "the picture is washed out there", pixels, brightness)
+
+    # Lighting that changed everywhere is not a change on the deck: scale the
+    # current picture so its overall level matches the reference.
+    scale = float(np.median(reference_grey)) / max(float(np.median(current_grey)), 1.0)
+    levelled = current_grey * min(max(scale, 0.33), 3.0)
+
+    a = reference_grey[selected]
+    b = levelled[selected]
+    level = min(1.0, float(np.abs(a - b).mean()) / 42.0)
+
+    structure = 0.0
+    if a.std() > 3.0 or b.std() > 3.0:
+        # Does the pattern of light and dark in the region still match?
+        correlation = float(np.mean((a - a.mean()) * (b - b.mean())) / max(float(a.std() * b.std()), 1e-6))
+        structure = 1.0 - max(0.0, min(1.0, correlation))
+        # A region that was plain and now has structure (or the reverse) has changed.
+        if min(a.std(), b.std()) <= 3.0:
+            structure = max(structure, 0.6)
+    return RegionComparison(max(level, structure * 0.9), "", pixels, brightness)
+
+
+def _confidence(change: float) -> float:
+    """How far a change sits from the undecided band, 0.5 to 1."""
+    if change <= SAME_BELOW:
+        return 0.5 + 0.5 * (SAME_BELOW - change) / SAME_BELOW
+    if change >= DIFFERENT_ABOVE:
+        return 0.5 + 0.5 * min(1.0, (change - DIFFERENT_ABOVE) / (1.0 - DIFFERENT_ABOVE))
+    return 0.0
+
+
+def check_deck(*, camera: str, matrix: Any, reference: np.ndarray, current: np.ndarray,
+               locations: list[dict[str, Any]], exclude_boxes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """One finding per deck position this camera was asked about.
+
+    Each entry of ``locations`` gives ``location``, ``expected_occupied`` and
+    ``region`` (``lower_mm`` / ``upper_mm``: the space labware would fill).
+    ``exclude_boxes`` are things known to be in view that are not on the deck,
+    such as the head.
+    """
+    height, width = current.shape[:2]
+    projected = []
+    for entry in locations:
+        region = entry.get("region") or {}
+        shape = projection.project_box(matrix, region.get("lower_mm", (0, 0, 0)), region.get("upper_mm", (0, 0, 0))) \
+            if region else None
+        projected.append((entry, shape))
+    excluded = np.zeros((height, width), np.uint8)
+    for item in exclude_boxes or []:
+        shape = projection.project_box(matrix, item["lower_mm"], item["upper_mm"])
+        if shape is not None:
+            excluded |= polygon_mask((height, width), shape["outline"])
+
+    findings = []
+    for entry, shape in projected:
+        expected = "occupied" if entry.get("expected_occupied") else "empty"
+        finding = {
+            "check": "deck_occupancy", "target": f"deck/{entry.get('location')}", "location": entry.get("location"),
+            "camera": camera, "expected": expected, "expected_label": entry.get("label") or "",
+            "observed": "unknown", "verdict": "unknown", "confidence": 0.0, "reason": "", "change": None,
+            "region_px": [],
+        }
+        findings.append(finding)
+        if shape is None:
+            finding["reason"] = "the position is behind the camera"
+            continue
+        outline = shape["outline"]
+        finding["region_px"] = [[round(x, 1), round(y, 1)] for x, y in outline]
+        if projection.visible_fraction(outline, width, height) < MIN_VISIBLE_FRACTION:
+            finding["reason"] = "most of the position is outside the picture"
+            continue
+        mask = polygon_mask((height, width), outline)
+        whole = int((mask > 0).sum())
+        # Anything nearer the camera may hide this position: the head, and the
+        # space above every nearer position, whatever is or is not in it.
+        nearer = excluded.copy()
+        blockers = []
+        for other, other_shape in projected:
+            if other is entry or other_shape is None or other_shape["depth"] >= shape["depth"]:
+                continue
+            other_mask = polygon_mask((height, width), other_shape["outline"])
+            if (other_mask & mask).any():
+                nearer |= other_mask
+                blockers.append(other.get("location"))
+        mask[nearer > 0] = 0
+        left = int((mask > 0).sum())
+        if whole == 0 or left / whole < MIN_UNHIDDEN_FRACTION:
+            hidden_by_head = whole and int(((excluded > 0) & (polygon_mask((height, width), outline) > 0)).sum()) / whole > 0.3
+            finding["reason"] = ("the head is in the way" if hidden_by_head
+                                 else f"hidden behind position {min(blockers)}" if blockers else "hidden from this camera")
+            continue
+        comparison = compare_region(reference, current, mask)
+        if comparison.change is None:
+            finding["reason"] = comparison.reason
+            continue
+        finding["change"] = round(comparison.change, 3)
+        finding["confidence"] = round(_confidence(comparison.change), 3)
+        if comparison.change <= SAME_BELOW:
+            finding["observed"] = "empty"
+        elif comparison.change >= DIFFERENT_ABOVE:
+            finding["observed"] = "occupied"
+        else:
+            finding["reason"] = "the picture differs from the empty deck, but not clearly"
+            continue
+        finding["verdict"] = "ok" if finding["observed"] == expected else "mismatch"
+        if finding["verdict"] == "mismatch":
+            finding["reason"] = ("something is there, and the deck model says it is empty" if expected == "empty"
+                                 else "it looks empty, and the deck model says something is there")
+    return findings
+
+
+def combine_findings(per_camera: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """One finding per target from several cameras' findings.
+
+    A camera that could tell outranks one that could not. Cameras that could
+    tell and disagree cancel out: the answer is unknown.
+    """
+    by_target: dict[str, list[dict[str, Any]]] = {}
+    for findings in per_camera:
+        for finding in findings:
+            by_target.setdefault(finding["target"], []).append(finding)
+    combined = []
+    for target in sorted(by_target, key=lambda name: (len(name), name)):
+        group = by_target[target]
+        decided = [finding for finding in group if finding["verdict"] != "unknown"]
+        if not decided:
+            best = dict(group[0])
+            best["reason"] = "; ".join(f"{finding['camera']}: {finding['reason']}" for finding in group if finding["reason"])
+        elif len({finding["observed"] for finding in decided}) > 1:
+            best = dict(max(decided, key=lambda finding: finding["confidence"]))
+            best.update(observed="unknown", verdict="unknown", confidence=0.0,
+                        reason="cameras disagree: " + ", ".join(f"{f['camera']} sees it {f['observed']}" for f in decided))
+        else:
+            best = dict(max(decided, key=lambda finding: finding["confidence"]))
+        best["cameras"] = [finding["camera"] for finding in group]
+        combined.append(best)
+    return combined

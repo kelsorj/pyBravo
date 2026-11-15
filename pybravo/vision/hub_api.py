@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
-from pybravo.vision import camera_calibration
+from pybravo.vision import baselines, camera_calibration, checks
 from pybravo.vision.config import (
     camera_config_from_dict,
     load_camera_configs,
@@ -253,6 +254,139 @@ async def camera_calibration_delete(camera_id: str) -> dict[str, Any]:
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not change the calibration file: {exc}") from exc
     return {"camera": camera_id, "calibrated": False, "removed": removed}
+
+
+# -- reference pictures and checks ---------------------------------------------
+
+
+def _fresh_frame(camera_id: str, max_stale_ms: int) -> Frame:
+    """The camera's newest frame, refused if it is old: a stopped camera must not pass for a live one."""
+    frame = _source(camera_id).ring.latest()
+    if frame is None:
+        raise HTTPException(status_code=503, detail=f"Camera {camera_id} has no picture yet")
+    if (time.time() - frame.captured_at) * 1000.0 > max_stale_ms:
+        raise HTTPException(status_code=503, detail=f"Camera {camera_id} has no recent picture")
+    return frame
+
+
+def _calibration_time(camera_id: str) -> float | None:
+    record = camera_calibration.load(camera_id)
+    return float(record["saved_at"]) if record and record.get("saved_at") else None
+
+
+@router.get("/cameras/{camera_id}/baseline")
+async def camera_baseline_get(camera_id: str, name: str = baselines.EMPTY_DECK) -> dict[str, Any]:
+    """Whether the camera has a reference picture, and whether it still matches the camera's position."""
+    _known_camera(camera_id)
+    try:
+        return await asyncio.to_thread(baselines.describe, camera_id, name, _calibration_time(camera_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/cameras/{camera_id}/baseline/image")
+async def camera_baseline_image(camera_id: str, name: str = baselines.EMPTY_DECK) -> Response:
+    _known_camera(camera_id)
+    try:
+        found = await asyncio.to_thread(baselines.load, camera_id, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"Camera {camera_id} has no {name} reference")
+    return Response(content=found[1], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/cameras/{camera_id}/baseline")
+async def camera_baseline_capture(camera_id: str, request: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Keep the camera's current picture as a reference. The deck must be as the name says: empty."""
+    name = str((request or {}).get("name") or baselines.EMPTY_DECK)
+    frame = _fresh_frame(camera_id, 3000)
+    image = await asyncio.to_thread(checks.decode, frame.jpeg)
+    if image is None:
+        raise HTTPException(status_code=503, detail=f"Camera {camera_id} sent a picture that could not be read")
+    try:
+        meta = await asyncio.to_thread(
+            partial(baselines.save, camera_id, name, frame.jpeg, width=image.shape[1], height=image.shape[0],
+                    captured_at=frame.captured_at, calibration_saved_at=_calibration_time(camera_id)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save the reference: {exc}") from exc
+    return {**meta, "exists": True, "stale": False}
+
+
+@router.delete("/cameras/{camera_id}/baseline")
+async def camera_baseline_delete(camera_id: str, name: str = baselines.EMPTY_DECK) -> dict[str, Any]:
+    _known_camera(camera_id)
+    try:
+        removed = await asyncio.to_thread(baselines.delete, camera_id, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"camera": camera_id, "name": name, "exists": False, "removed": removed}
+
+
+def _deck_check_for(camera_id: str, request: dict[str, Any], max_stale_ms: int) -> dict[str, Any]:
+    """One camera's part in a deck check: its findings, or why it could give none."""
+    report: dict[str, Any] = {"camera": camera_id, "usable": False, "reason": "", "findings": []}
+    calibration = camera_calibration.load(camera_id)
+    if calibration is None:
+        report["reason"] = "its position has not been solved"
+        return report
+    reference = baselines.load(camera_id, baselines.EMPTY_DECK)
+    if reference is None:
+        report["reason"] = "it has no picture of the empty deck"
+        return report
+    if baselines.is_stale(reference[0], calibration.get("saved_at")):
+        report["reason"] = "its picture of the empty deck is older than its solved position; take it again"
+        return report
+    try:
+        frame = _fresh_frame(camera_id, max_stale_ms)
+    except HTTPException as exc:
+        report["reason"] = str(exc.detail)
+        return report
+    reference_image, current = checks.decode(reference[1]), checks.decode(frame.jpeg)
+    if reference_image is None or current is None:
+        report["reason"] = "a picture could not be read"
+        return report
+    report.update(usable=True, frame_seq=frame.seq, captured_at=frame.captured_at)
+    report["findings"] = checks.check_deck(
+        camera=camera_id, matrix=calibration["model"]["matrix"], reference=reference_image, current=current,
+        locations=list(request.get("locations") or []), exclude_boxes=list(request.get("exclude_boxes") or []))
+    return report
+
+
+@router.post("/checks/deck")
+async def check_deck(request: dict[str, Any]) -> dict[str, Any]:
+    """Compare the deck in view with what is expected, position by position.
+
+    Body: ``{"locations": [{"location", "expected_occupied", "label", "region": {"lower_mm", "upper_mm"}}],
+    "exclude_boxes": [...], "cameras": [...], "max_stale_ms": 2000}``. Every camera that has a solved
+    position, a current picture and an up-to-date picture of the empty deck takes part. A position no
+    camera can judge comes back ``unknown``; this never reports a pass it did not see.
+    """
+    hub = get_hub()
+    wanted = request.get("cameras")
+    cameras = [config.id for config in hub.configs() if config.enabled and (not wanted or config.id in wanted)]
+    max_stale_ms = int(request.get("max_stale_ms") or 2000)
+    reports = [await asyncio.to_thread(_deck_check_for, camera_id, request, max_stale_ms) for camera_id in cameras]
+    usable = [report for report in reports if report["usable"]]
+    findings = checks.combine_findings([report["findings"] for report in usable])
+    seen = {finding["target"] for finding in findings}
+    for entry in request.get("locations") or []:
+        target = f"deck/{entry.get('location')}"
+        if target not in seen:
+            findings.append({
+                "check": "deck_occupancy", "target": target, "location": entry.get("location"), "camera": None,
+                "cameras": [], "expected": "occupied" if entry.get("expected_occupied") else "empty",
+                "expected_label": entry.get("label") or "", "observed": "unknown", "verdict": "unknown",
+                "confidence": 0.0, "change": None, "region_px": [],
+                "reason": "no camera could check it" if reports else "no camera is set up",
+            })
+    return {
+        "checked_at": time.time(),
+        "findings": findings,
+        "cameras": [{key: value for key, value in report.items() if key != "findings"} for report in reports],
+    }
 
 
 @router.post("/cameras/{camera_id}/control")
