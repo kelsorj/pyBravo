@@ -130,6 +130,12 @@ layer testable with a mock transport and no hardware.
   on a thread pool of its own, relays live video to browsers
   (`web/vision_relay.py`, `web/vision_routes.py`), and works fine when it is
   absent. Depth-camera deck verification lives in the same service.
+  A camera's position is solved from known points (`vision/pose.py`) and kept
+  in an untracked file (`vision/camera_calibration.py`). Using a solved camera
+  is plain arithmetic (`vision/projection.py`), so the main server can do it
+  without an image library. `web/vision_scene.py` restates the collision
+  scene's pads and labware as boxes for drawing over a picture; a test holds
+  it to the collision scene's numbers.
   Live video reaches browsers through `web/video_server.py`: a WebSocket server
   on its own thread, event loop and port (8001 by default). The main server's
   event loop also carries instrument status reads, which block it for a few

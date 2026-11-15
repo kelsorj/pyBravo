@@ -616,6 +616,51 @@ list with `kind: uvc` and its device number. On macOS the first use asks for
 camera permission for the program that started pyBravo; allow it, then start
 the vision service again.
 
+### Telling pyBravo where a camera is
+
+A camera is far more useful once pyBravo knows where it is: it can then find
+each deck position in the picture and draw what it expects to be there. Do
+this once per camera, and again whenever a camera is moved or refocused.
+
+1. Fix the camera's mount and its focus first. Any change afterwards makes the
+   result wrong.
+2. Teach the deck locations (section 4). The camera is placed relative to the
+   taught positions, so it is only as good as they are.
+3. Open **Vision Calibration** and find the **Camera Position** card. Choose
+   the camera and press **Take Picture**.
+4. Choose a point from the list, then click that point in the picture. The
+   list offers the four top corners of every plate pad. Mark at least four;
+   six or more, spread over the whole picture, give a steadier result.
+5. If you can, add one or two points on the head. Pad corners all lie in one
+   plane, which pins down the deck well but leaves heights above it less
+   certain. With the instrument initialized, jog the head somewhere the camera
+   can see it, press **Add Head Point**, and click the end of the A1 barrel (or
+   of the A1 tip when tips are on) in the picture.
+6. Press **Solve**. Each point is listed with how far out it is, in pixels. A
+   careless click stands out; remove it and mark it again. A few pixels is
+   good. A fit worse than 12 pixels on average cannot be saved.
+7. Press **Save Position**.
+
+To see the result, switch on **Draw the expected deck over each picture** on
+the same page, or in the control panel's Config tab under Cameras. Each pad and
+each piece of labware in the deck model is outlined where it should appear, and
+in the control panel so is the head, at the position the instrument reports.
+
+Things to know:
+
+- The outlines show where the software *believes* things are. Nothing compares
+  them with the picture. If an outline and the picture disagree, either the
+  deck is not as the software thinks or the calibration is off.
+- Lens distortion is not modelled. With a wide-angle lens, expect outlines to
+  drift by a few pixels toward the edges of the frame.
+- A camera looking straight down at the deck cannot tell its height from its
+  zoom using pad corners alone. Add points at another height (step 5).
+- If the solver reports that the picture is a mirror image, the camera has a
+  flip setting on. The outlines still line up; turn the flip off if you want
+  the picture the right way round.
+- The result is kept in `config/camera_calibration.local.yaml`, which is not
+  tracked in git.
+
 ### Barcode reader
 
 A **Microscan MS-3** fixed-mount scanner can be attached over a serial port and

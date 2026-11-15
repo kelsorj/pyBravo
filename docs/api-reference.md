@@ -854,6 +854,28 @@ running or the camera has no frame.
 | POST `/api/vision/cameras` | Add or replace a camera. The body is one camera entry, as in `config/cameras.example.yaml` |
 | DELETE `/api/vision/cameras/{id}` | Remove a camera |
 | POST `/api/vision/cameras/reload` | Read the camera list from disk again |
+| GET `/api/vision/cameras/{id}/calibration` | `{"calibrated": bool, "calibration": {...}}`: the camera's solved position, if it has one |
+| POST `/api/vision/cameras/{id}/calibration/solve` | Fit the camera to known points and return the fit without saving it |
+| PUT `/api/vision/cameras/{id}/calibration` | Fit the camera to known points and keep the result. `400` if the fit is too poor to be a calibration |
+| DELETE `/api/vision/cameras/{id}/calibration` | Forget the camera's position |
+| GET `/api/vision/scene` | What the software believes is on the deck, for drawing over a picture |
+
+**Solving a camera.** The body for `solve` and `PUT` is
+`{"width": 800, "height": 600, "points": [{"label": "...", "world": [x, y, z], "pixel": [u, v]}]}`,
+with at least four points; `focal_hint_px` fixes the focal length when it is known. `world` is in
+machine millimetres with Z up: X and Y as the instrument reports them, Z = -(reported Z). The server
+always solves from the points itself; a model sent in the body is ignored.
+
+A calibration holds `model` (`matrix`, the 3x4 that takes machine millimetres to pixels, plus
+`position_mm`, `view_direction`, `focal_px`, `horizontal_fov_deg`, `mirrored`, `width`, `height`),
+`rms_px`, `max_px`, `quality` (`good`, `usable` or `poor`), `warnings`, and `points`, each with its
+`error_px`. The model is a pinhole camera with no lens distortion.
+
+**The expected scene.** `GET /api/vision/scene` returns `boxes` (every pad and labware item as
+`{id, kind, label, location, lower_mm, upper_mm}`), `points` (each pad's four top corners, named, for
+calibrating against), `head` (what is needed to outline the head from axis positions) and `frame`
+(`machine_xyz_z_up_mm`). It is built from teachpoints and the deck model. Nothing is read from the
+instrument or from a camera.
 | GET `/api/vision/video` | `{"port": 8001, "path": "/vision/{camera_id}"}`: where pages get live video. `port` is `null` when the separate video port is off or could not be opened |
 
 A frame response carries `X-Frame-Seq`, `X-Captured-At` and `X-Received-At` (host clock, seconds),

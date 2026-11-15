@@ -1636,6 +1636,47 @@ async function refreshCameraList() {
         if (chosen) cameraView.start();
         else cameraView.stop();
     }
+    syncCameraOverlay(chosen);
+}
+
+// The expected deck and head, outlined over the live picture of the chosen
+// camera. The outlines show where the software believes things are; nothing
+// compares them with the picture.
+let cameraOverlay = null;
+let cameraOverlayFor = null;
+
+function syncCameraOverlay(cameraId) {
+    const toggle = document.getElementById('camera-overlay-toggle');
+    const note = document.getElementById('camera-overlay-note');
+    if (!cameraView || !window.PyBravoCameraOverlay || !toggle) return;
+    if (cameraOverlayFor !== cameraId) {
+        if (cameraOverlay) cameraOverlay.dispose();
+        cameraOverlay = null;
+        cameraOverlayFor = cameraId || null;
+        if (cameraId) {
+            cameraOverlay = window.PyBravoCameraOverlay.createOverlay(cameraView.frame, {
+                cameraId,
+                apiBase: state.apiBase,
+                onState: (overlay) => {
+                    if (!note) return;
+                    note.textContent = !toggle.checked ? ''
+                        : overlay.calibrated ? '' : 'This camera has no solved position yet. Solve it on the Vision Calibration page.';
+                },
+            });
+        }
+    }
+    if (cameraOverlay) {
+        cameraOverlay.setPositions(headPositionsForOverlay());
+        cameraOverlay.setVisible(toggle.checked);
+    }
+    if (note && !toggle.checked) note.textContent = '';
+}
+
+// The head is outlined only while its position is real: connected, and no
+// unhomed axis among the three that place it.
+function headPositionsForOverlay() {
+    const unknown = ['X', 'Y', 'Z'].some((axis) => state.unhomedAxes.includes(axis));
+    return state.connected && !unknown ? state.positions : null;
 }
 
 async function findCameras() {
@@ -1692,7 +1733,9 @@ document.getElementById('camera-select')?.addEventListener('change', (event) => 
         cameraView.setCamera(event.target.value);
         cameraView.start();
     }
+    syncCameraOverlay(event.target.value);
 });
+document.getElementById('camera-overlay-toggle')?.addEventListener('change', () => syncCameraOverlay(cameraOverlayFor));
 
 function fitLinear(samples) {
     if (samples.length < 2) return null;
@@ -2812,6 +2855,7 @@ function updateRobotState(data) {
     // Axis positions — update Jog/Teach tab and drive URDF joints.
     state.unhomedAxes = unhomedAxes(data);
     showUnhomedNote(state.unhomedAxes);
+    if (cameraOverlay) cameraOverlay.setPositions(headPositionsForOverlay());
     if (data.positions) {
         const readout = (el, axis, value) => {
             if (!el) return;

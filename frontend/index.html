@@ -1321,6 +1321,10 @@
                     <button class="btn btn-sm" id="btn-camera-discover" type="button">Find cameras</button>
                 </div>
                 <div id="camera-note" style="font-size:12px;opacity:0.75;margin:4px 0"></div>
+                <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin:4px 0" title="Needs the camera's position to be solved on the Vision Calibration page. The outlines are where the software expects things to be; they do not check anything.">
+                    <input type="checkbox" id="camera-overlay-toggle"> Draw the expected deck and head over the picture
+                </label>
+                <div id="camera-overlay-note" style="font-size:12px;opacity:0.75;margin:2px 0"></div>
                 <div id="camera-view"></div>
                 <div id="camera-found"></div>
             </div>
@@ -2301,6 +2305,7 @@
      (see _version_static_assets in pybravo/web/server.py), so it needs no
      maintenance. It must stay present for the rewrite to find it. -->
 <script type="module" src="/static/src/camera-view.js?v=dev"></script>
+<script type="module" src="/static/src/camera-overlay.js?v=dev"></script>
 <script type="module" src="/static/src/main.js?v=dev"></script>
 </body>
 </html>
