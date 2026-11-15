@@ -63,12 +63,14 @@ class CameraDiscoverRequest(BaseModel):
 
 
 def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[[], VisionServiceClient],
-                        video_port: Callable[[], int | None] = lambda: None) -> APIRouter:
+                        video_port: Callable[[], int | None] = lambda: None,
+                        scene: Callable[[], dict[str, Any]] | None = None) -> APIRouter:
     """Routes under ``/api/vision/cameras`` and ``/ws/vision``.
 
     ``require_enabled`` raises 404 when the active profile has vision off;
     ``client`` returns a client for the configured vision service;
-    ``video_port`` returns the port of the separate video server, if one runs.
+    ``video_port`` returns the port of the separate video server, if one runs;
+    ``scene`` returns what the software believes is on the deck.
     """
     router = APIRouter()
     meta = {"tags": ["Vision"]}
@@ -130,6 +132,37 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
     async def control_camera(camera_id: str, request: CameraControlRequest) -> dict:
         return await _json(f"/cameras/{camera_id}/control", method="POST", payload=request.model_dump(),
                            timeout=15.0)
+
+    @router.get("/api/vision/scene", summary="What the software believes is on the deck", **meta)
+    async def expected_scene() -> dict:
+        """Pads and labware as boxes in machine millimetres (Z up), and named points for calibration.
+
+        Built from the profile's teachpoints and the deck model. Nothing is
+        read from the instrument or from a camera: this is what the software
+        expects to be there, for drawing over a picture or comparing with one.
+        """
+        require_enabled()
+        if scene is None:
+            raise HTTPException(status_code=503, detail="No deck model is available")
+        return scene()
+
+    @router.get("/api/vision/cameras/{camera_id}/calibration", summary="Get a camera's solved position", **meta)
+    async def camera_calibration(camera_id: str) -> dict:
+        return await _json(f"/cameras/{camera_id}/calibration")
+
+    @router.post("/api/vision/cameras/{camera_id}/calibration/solve",
+                 summary="Fit a camera to known points without saving", **meta)
+    async def solve_camera_calibration(camera_id: str, request: dict[str, Any]) -> dict:
+        """Body: ``{"points": [{"label", "world": [x, y, z], "pixel": [u, v]}], "width", "height"}``."""
+        return await _json(f"/cameras/{camera_id}/calibration/solve", method="POST", payload=request, timeout=30.0)
+
+    @router.put("/api/vision/cameras/{camera_id}/calibration", summary="Fit a camera and keep the result", **meta)
+    async def save_camera_calibration(camera_id: str, request: dict[str, Any]) -> dict:
+        return await _json(f"/cameras/{camera_id}/calibration", method="PUT", payload=request, timeout=30.0)
+
+    @router.delete("/api/vision/cameras/{camera_id}/calibration", summary="Forget a camera's position", **meta)
+    async def delete_camera_calibration(camera_id: str) -> dict:
+        return await _json(f"/cameras/{camera_id}/calibration", method="DELETE")
 
     @router.get("/api/vision/cameras/{camera_id}/frame", summary="Get a buffered camera frame", **meta)
     async def camera_frame(camera_id: str, at: float | None = None, wait_ms: int = 0,

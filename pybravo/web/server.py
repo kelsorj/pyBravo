@@ -68,7 +68,7 @@ from pybravo.transport.adapters import enumerate_ipv4_adapters as _enumerate_ada
 from pybravo.transport.adapters import remember_adapter
 from pybravo.types import Axis, HeadType, SpeedLevel, safe_home_order
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
-from pybravo.web import vision_routes
+from pybravo.web import vision_routes, vision_scene
 from pybravo.web.middleware import RequestLoggingMiddleware
 from pybravo.web.video_server import VideoServer
 from pybravo.web.vision_relay import open_http_stream
@@ -750,6 +750,7 @@ app.include_router(vision_routes.build_camera_router(
     require_enabled=lambda: _require_vision_enabled(),
     client=lambda: _vision_client(),
     video_port=lambda: _video_server.port,
+    scene=lambda: vision_scene.expected_scene(get_bravo()),
 ))
 # Recorded runs live outside the repository. The store is made on first use so
 # PYBRAVO_RUNS_DIR is read when a run starts, not when this module is imported.

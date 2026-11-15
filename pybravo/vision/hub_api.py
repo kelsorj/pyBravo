@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+from pybravo.vision import camera_calibration
 from pybravo.vision.config import (
     camera_config_from_dict,
     load_camera_configs,
@@ -25,6 +26,7 @@ from pybravo.vision.discovery import discover_cameras
 from pybravo.vision.frames import Frame, pack_frame_message
 from pybravo.vision.hub import CameraHub
 from pybravo.vision.mjpeg import format_part
+from pybravo.vision.pose import PoseError
 from pybravo.vision.sources import CameraError, CameraSource
 
 logger = logging.getLogger(__name__)
@@ -203,6 +205,54 @@ async def camera_socket(websocket: WebSocket, camera_id: str, fps: float | None 
             await websocket.send_bytes(pack_frame_message(frame))
     except (WebSocketDisconnect, RuntimeError):
         pass
+
+
+def _known_camera(camera_id: str) -> None:
+    if not get_hub().knows(camera_id):
+        raise HTTPException(status_code=404, detail=f"No camera named {camera_id}")
+
+
+@router.get("/cameras/{camera_id}/calibration")
+async def camera_calibration_get(camera_id: str) -> dict[str, Any]:
+    """The camera's solved position, if it has one."""
+    _known_camera(camera_id)
+    record = await asyncio.to_thread(camera_calibration.load, camera_id)
+    return {"camera": camera_id, "calibrated": record is not None, "calibration": record}
+
+
+@router.post("/cameras/{camera_id}/calibration/solve")
+async def camera_calibration_solve(camera_id: str, request: dict[str, Any]) -> dict[str, Any]:
+    """Fit a camera to known points without saving anything, to see how well it fits."""
+    _known_camera(camera_id)
+    try:
+        solution, points = await asyncio.to_thread(camera_calibration.solve_from_request, request)
+    except PoseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"camera": camera_id, "calibration": camera_calibration.calibration_record(solution, points)}
+
+
+@router.put("/cameras/{camera_id}/calibration")
+async def camera_calibration_save(camera_id: str, request: dict[str, Any]) -> dict[str, Any]:
+    """Fit a camera to known points and keep the result. A poor fit is refused."""
+    _known_camera(camera_id)
+    try:
+        solution, points = await asyncio.to_thread(camera_calibration.solve_from_request, request)
+        record = await asyncio.to_thread(camera_calibration.save, camera_id, solution, points)
+    except PoseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save the calibration: {exc}") from exc
+    return {"camera": camera_id, "calibrated": True, "calibration": record}
+
+
+@router.delete("/cameras/{camera_id}/calibration")
+async def camera_calibration_delete(camera_id: str) -> dict[str, Any]:
+    _known_camera(camera_id)
+    try:
+        removed = await asyncio.to_thread(camera_calibration.delete, camera_id)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not change the calibration file: {exc}") from exc
+    return {"camera": camera_id, "calibrated": False, "removed": removed}
 
 
 @router.post("/cameras/{camera_id}/control")
