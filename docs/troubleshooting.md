@@ -652,6 +652,34 @@ for the error. `GET /api/vision/cameras` reports the same.
     wireless link: a larger `quality` number (a more compressed picture) or a
     smaller frame size raises it.
 
+## Find Cards reads no cards, or too few
+
+**Find Cards** on the Vision Calibration page reads the printed deck position
+cards (see [hardware-setup.md](hardware-setup.md#deck-position-cards)).
+
+- **"No card was read in the picture."** A marker is read only when each of
+  its cells covers several pixels and it is seen from well above. Check the
+  focus, raise the camera or its picture size, add light, and use matte paper:
+  a glossy card glares. From a camera nearly level with the deck no flat card
+  can be read.
+- **Only the large markers are read.** The small ones are too few pixels
+  across. The large ones are enough if several cards are in view.
+- **"Card N is left out".** The message says why when it can: turned round, or
+  on another position. "Does not line up with the others" means it is not
+  seated flat in its position, or is raised without that being entered under
+  Card options.
+- **"The cards read do not agree about where the camera is."** With only two
+  or three cards, one in the wrong place cannot be told from the others. Check
+  each is on its own position, black corner at the back left.
+- **A good fit, but outlines drift away from the cards.** The message about not
+  pinning the camera down says how far. Add cards toward the side that drifts.
+  A steady drift toward the picture's edges is lens distortion, which is not
+  modelled.
+- **Outlines sit to one side of every pad by the same amount.** The cards are
+  not where a plate would be: check they are pushed into the same corner of
+  their pads that a plate seats against, and that the deck locations are
+  taught.
+
 ## The UI loads but positions and status never update
 
 **Symptom.** The page renders, buttons work, and API calls succeed — but the

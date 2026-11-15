@@ -66,7 +66,8 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
                         video_port: Callable[[], int | None] = lambda: None,
                         scene: Callable[[], dict[str, Any]] | None = None,
                         deck_request: Callable[[], dict[str, Any]] | None = None,
-                        observe: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> APIRouter:
+                        observe: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+                        card_origins: Callable[..., dict[str, Any]] | None = None) -> APIRouter:
     """Routes under ``/api/vision/cameras`` and ``/ws/vision``.
 
     ``require_enabled`` raises 404 when the active profile has vision off;
@@ -74,7 +75,8 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
     ``video_port`` returns the port of the separate video server, if one runs;
     ``scene`` returns what the software believes is on the deck;
     ``deck_request`` returns what a deck check asks the vision service;
-    ``observe`` turns a deck check's result into an observation for a planner.
+    ``observe`` turns a deck check's result into an observation for a planner;
+    ``card_origins`` says where a printed deck card lies on each taught position.
     """
     router = APIRouter()
     meta = {"tags": ["Vision"]}
@@ -159,6 +161,36 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
     async def solve_camera_calibration(camera_id: str, request: dict[str, Any]) -> dict:
         """Body: ``{"points": [{"label", "world": [x, y, z], "pixel": [u, v]}], "width", "height"}``."""
         return await _json(f"/cameras/{camera_id}/calibration/solve", method="POST", payload=request, timeout=30.0)
+
+    @router.post("/api/vision/cameras/{camera_id}/calibration/cards",
+                 summary="Place a camera from the printed deck cards, without saving", **meta)
+    async def camera_calibration_from_cards(camera_id: str, request: dict[str, Any] | None = None) -> dict:
+        """Reads the deck position cards in the camera's picture and fits the camera to them.
+
+        Body, all optional: ``at`` (the capture time of the picture to read, from a frame's
+        ``X-Captured-At``), ``card_thickness_mm``, and ``raised_mm`` (a height per deck position for a
+        card stood on something, such as ``{"5": 14.4}``). A card is taken to lie in the middle of its
+        pad, as a plate does.
+
+        Nothing is saved and nothing moves. ``calibration`` is the fit, or null with ``problem`` saying
+        why; ``points`` can be sent to the save route as they are. A card that does not line up with the
+        others is left out and named in ``messages``. ``steadiness`` says how far the fit could be out
+        away from the cards, which the fit's own error does not show.
+        """
+        require_enabled()
+        if card_origins is None:
+            raise HTTPException(status_code=503, detail="No deck model is available")
+        body = request or {}
+        try:
+            placed = card_origins(thickness_mm=body.get("card_thickness_mm"), raised_mm=body.get("raised_mm"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not placed["cards"]:
+            raise HTTPException(status_code=409, detail="No deck location is taught, so a card cannot be placed")
+        payload = {"cards": placed["cards"], "at": body.get("at"), "focal_hint_px": body.get("focal_hint_px")}
+        result = await _json(f"/cameras/{camera_id}/calibration/cards", method="POST", payload=payload, timeout=60.0)
+        result["placed"] = {key: placed[key] for key in ("card_thickness_mm", "raised_mm")}
+        return result
 
     @router.put("/api/vision/cameras/{camera_id}/calibration", summary="Fit a camera and keep the result", **meta)
     async def save_camera_calibration(camera_id: str, request: dict[str, Any]) -> dict:

@@ -18,6 +18,7 @@ from typing import Any
 
 from pybravo.deck.geometry import well_geometry_from_metadata
 from pybravo.types import Axis
+from pybravo.vision import deck_cards
 
 FRAME = "machine_xyz_z_up_mm"
 
@@ -32,6 +33,11 @@ HEAD_BODY_HEIGHT_MM = 120.0
 HEAD_MARGIN_MM = 10.0
 
 _CORNER_NAMES = ("back-left", "back-right", "front-right", "front-left")
+
+# A card is stuck to something rigid, and may be stood on labware of known
+# height to give the camera points off the deck plane. Beyond these it is a typing slip.
+MAX_CARD_THICKNESS_MM = 20.0
+MAX_CARD_RAISED_MM = 200.0
 
 
 def _teachpoint(bravo: Any, location: int) -> tuple[float, float, float] | None:
@@ -191,3 +197,46 @@ def expected_scene(bravo: Any) -> dict[str, Any]:
             except (TypeError, ValueError):
                 break
     return {"frame": FRAME, "boxes": boxes, "points": points, "head": head_parameters(bravo)}
+
+
+def card_origins(bravo: Any, thickness_mm: float = 0.0, raised_mm: dict[Any, Any] | None = None) -> dict[str, Any]:
+    """Where a printed deck card lies on each taught position (see ``pybravo/vision/deck_cards.py``).
+
+    A card is seated like a plate, so it lies where ``_labware_box`` puts a
+    plate: a teachpoint is the A1 position of a 96-well plate for every head
+    (the wells of a finer plate are offset from it, ``pybravo/deck/geometry.py``),
+    and the card's A1 corner is that position less a 96-well plate's margin.
+    This puts the card in the middle of its pad. The card's printed face is at
+    the pad top plus the card's own thickness, plus whatever the card on that
+    position has been raised by.
+
+    Returns the corner of each card in machine millimetres, Z up, keyed by
+    position. Raises ValueError for an option that cannot be right.
+    """
+    try:
+        thickness = float(thickness_mm or 0.0)
+    except (TypeError, ValueError):
+        raise ValueError("The card thickness must be a number of millimetres") from None
+    if not (math.isfinite(thickness) and 0.0 <= thickness <= MAX_CARD_THICKNESS_MM):
+        raise ValueError(f"The card thickness must be between 0 and {MAX_CARD_THICKNESS_MM:g} mm")
+    raised: dict[int, float] = {}
+    for key, value in (raised_mm or {}).items():
+        try:
+            position, height = int(key), float(value)
+        except (TypeError, ValueError):
+            raise ValueError("Raised cards are given as a deck position and a height in millimetres") from None
+        if position not in deck_cards.POSITIONS:
+            raise ValueError(f"Deck positions are 1 to 9, not {key!r}")
+        if not (math.isfinite(height) and 0.0 <= height <= MAX_CARD_RAISED_MM):
+            raise ValueError(f"A card can be raised by 0 to {MAX_CARD_RAISED_MM:g} mm; position {position} has {value!r}")
+        raised[position] = height
+    ax, ay = deck_cards.A1_OFFSETS_MM["96"]
+    cards: dict[str, list[float]] = {}
+    for location in deck_cards.POSITIONS:
+        taught = _teachpoint(bravo, location)
+        if taught is None:
+            continue
+        tx, ty, tz = taught
+        cards[str(location)] = [tx - ax, ty - ay, -tz + thickness + raised.get(location, 0.0)]
+    return {"frame": FRAME, "card_thickness_mm": thickness,
+            "raised_mm": {str(position): height for position, height in sorted(raised.items())}, "cards": cards}

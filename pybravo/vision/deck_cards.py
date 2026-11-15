@@ -7,8 +7,10 @@ locates a plate. On it:
 - six small markers, each numbered ``position * 10 + index``, spread over the
   card so its place and tilt can be found from any one of them and found well
   from several;
-- a ringed target at the A1 well, for lining a tip up by eye or by camera, and
-  another at the opposite corner well;
+- a ringed target at the A1 well of the plate format the card is printed for,
+  for lining a tip up by eye or by camera, and another at the opposite corner
+  well. (A taught location is the A1 position of a 96-well plate for every
+  head, so it is the 96-well card whose ring lies under a taught location.)
 - the position number in plain figures, and a scale bar to check the print.
 
 A camera has to look down at a flat card by twenty degrees or more to read

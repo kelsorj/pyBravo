@@ -22,7 +22,8 @@ from pybravo.vision.pose import MAX_USABLE_RMS_PX, PoseError, PoseSolution, solv
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
-MAX_POINTS = 200
+# A full set of deck cards is 9 cards of 7 markers of 4 corners, and a few hand-marked points besides.
+MAX_POINTS = 400
 
 
 def calibration_file() -> Path:

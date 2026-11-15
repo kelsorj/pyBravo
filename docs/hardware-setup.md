@@ -627,7 +627,9 @@ this once per camera, and again whenever a camera is moved or refocused.
 2. Teach the deck locations (section 4). The camera is placed relative to the
    taught positions, so it is only as good as they are.
 3. Open **Vision Calibration** and find the **Camera Position** card. Choose
-   the camera and press **Take Picture**.
+   the camera and press **Take Picture**. (With the printed
+   [deck position cards](#deck-position-cards) on the deck, **Find Cards** does
+   steps 3 to 6 for you.)
 4. Choose a point from the list, then click that point in the picture. The
    list offers the four top corners of every plate pad. Mark at least four;
    six or more, spread over the whole picture, give a steadier result.
@@ -671,17 +673,23 @@ Things to know:
 ### Deck position cards
 
 Printable cards that mark each deck position for a camera are in
-[`docs/printables/`](printables/). pyBravo does not read them yet: for now
-they are a printed reference that gives a camera sharp, known points to click
-when marking its position (above), and a ringed target under the A1 well for
-checking a taught location by eye.
+[`docs/printables/`](printables/). With cards on the deck, pyBravo finds a
+camera's position by itself instead of from points clicked by hand (see
+[Placing a camera from the cards](#placing-a-camera-from-the-cards) below). Each
+card also has a ringed target under the A1 well, for checking a taught location
+by eye.
 
 - **Flat cards** (`deck-cards-<format>-well-<paper>.pdf`), one per position,
   the size of a plate footprint, so a pad locates a card as it locates a plate.
   Each carries a large square marker whose number is the deck position (1 to
   9), six small markers numbered position × 10 + 0 to 5, ringed targets at well
-  A1 and at the opposite corner well, and the position in plain figures. Use
-  the set for the plate format of the head you teach with.
+  A1 and at the opposite corner well, and the position in plain figures. The
+  markers are in the same place on every set, so any set places a camera. The
+  rings differ: each set's rings are at the A1 and far-corner wells of that
+  plate format. A taught location is the A1 position of a 96-well plate for
+  every head, so it is the **96-well set** whose A1 ring lies under the tip at
+  a taught location. On the 384-well set the ring is 2.25 mm back and to the
+  left of that, where the head goes for well A1 of a 384-well plate.
 - **Standing markers** (`deck-standing-markers-<paper>.pdf`), which fold into
   a tent about 40 mm tall with the position's marker on both faces (numbered
   position × 10 + 6 and 7). A camera has to look down at a flat card by twenty
@@ -702,6 +710,56 @@ To print other formats or a subset:
 python scripts/make_deck_cards.py --format 96 --paper a4 --positions 1 5 9
 python scripts/make_deck_cards.py --standing
 ```
+
+#### Placing a camera from the cards
+
+1. Fix the camera's mount and focus, and teach the deck locations, as for
+   marking by hand. A card is taken to lie in the middle of its pad, where a
+   plate would, and the pad is placed from its taught location, so the result
+   is only as good as the teaching.
+2. Clear the deck and move the head out of the camera's view. Seat a card on
+   every position the camera can see, black corner at the back left. More cards,
+   spread over the deck, give a steadier result; the four corners and the centre
+   are a good minimum.
+3. Open **Vision Calibration**, choose the camera on the **Camera Position**
+   card and press **Find Cards**. pyBravo takes a picture, reads every marker
+   it can, and fits the camera to them. Each marker read is outlined in the
+   picture and each card is listed with how far out it is.
+4. Read what it says under the picture, then press **Save Position**. Nothing
+   is saved until you do.
+5. Take the cards off the deck.
+
+What the outlines and the list tell you:
+
+- **Green**: used, and where the fit says it should be.
+- **Amber, "left out"**: the card does not line up with the others, and the
+  reason is given where it can be worked out: it is turned round, or it is on
+  another position. Put it right and press **Find Cards** again. A card left
+  out does not affect the result.
+- **Blue**: a standing marker. It is named and never measured from.
+- **"These cards do not pin the camera down well"**: the fit agrees with its
+  own points but would not notice the camera being somewhere else, which
+  happens with few markers, or markers all at one end of the deck. The number
+  is roughly how far out an outline could be elsewhere on the deck. Add cards.
+
+Under **Card options**:
+
+- **Card thickness.** How thick a card is with whatever it is stuck to.
+- **Cards stood on something.** Flat cards all lie in one plane, which leaves
+  heights above the deck less certain. Lay one card on labware of known height,
+  lined up with its edges, and enter the position and the height, such as
+  `5=14.4`. A point marked on the head (step 5 of the list above) does the same
+  job: press **Find Cards** first, then **Add Head Point**, click it, and
+  **Solve**.
+
+Things to know:
+
+- Reading needs the markers to be several pixels to a cell. From a low camera,
+  or a small picture, only the large position markers are read, or none.
+- The cards say nothing a camera could not get from points marked by hand.
+  They save the clicking and give many more points.
+- A camera with a flip setting on sends a mirror image. The cards are still
+  read, and the result says so.
 
 ### Barcode reader
 

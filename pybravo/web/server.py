@@ -754,6 +754,7 @@ app.include_router(vision_routes.build_camera_router(
     scene=lambda: vision_scene.expected_scene(get_bravo()),
     deck_request=lambda: deck_check_request(get_bravo()),
     observe=deck_observation,
+    card_origins=lambda **options: vision_scene.card_origins(get_bravo(), **options),
 ))
 # Recorded runs live outside the repository. The store is made on first use so
 # PYBRAVO_RUNS_DIR is read when a run starts, not when this module is imported.

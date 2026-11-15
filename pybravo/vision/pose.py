@@ -182,7 +182,10 @@ _TO_RIGHT_HANDED = np.diag([1.0, 1.0, -1.0])
 
 
 def _unpack(parameters: np.ndarray, width: int, height: int) -> CameraModel:
-    return CameraModel(width, height, float(math.exp(parameters[6])),
+    # Points that contradict each other can send a trial step's focal length
+    # out of range. Keep it a number: the step then costs too much and is refused.
+    log_focal = min(max(float(parameters[6]), -40.0), 40.0)
+    return CameraModel(width, height, float(math.exp(log_focal)),
                        rotation_from_vector(parameters[:3]), parameters[3:6].copy())
 
 

@@ -133,7 +133,11 @@ layer testable with a mock transport and no hardware.
   A camera's position is solved from known points (`vision/pose.py`) and kept
   in an untracked file (`vision/camera_calibration.py`). Using a solved camera
   is plain arithmetic (`vision/projection.py`), so the main server can do it
-  without an image library. `web/vision_scene.py` restates the collision
+  without an image library. The known points can come from printed deck
+  position cards instead of from clicks: `vision/deck_cards.py` is the one
+  description of a card, `scripts/make_deck_cards.py` prints from it, and
+  `vision/card_reader.py` reads the cards in a picture and fits the camera,
+  leaving out any card that does not line up. `web/vision_scene.py` restates the collision
   scene's pads and labware as boxes for drawing over a picture; a test holds
   it to the collision scene's numbers.
   Live video reaches browsers through `web/video_server.py`: a WebSocket server

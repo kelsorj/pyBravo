@@ -856,6 +856,7 @@ running or the camera has no frame.
 | POST `/api/vision/cameras/reload` | Read the camera list from disk again |
 | GET `/api/vision/cameras/{id}/calibration` | `{"calibrated": bool, "calibration": {...}}`: the camera's solved position, if it has one |
 | POST `/api/vision/cameras/{id}/calibration/solve` | Fit the camera to known points and return the fit without saving it |
+| POST `/api/vision/cameras/{id}/calibration/cards` | Read the printed deck position cards in the camera's picture and fit the camera to them, without saving. See below |
 | PUT `/api/vision/cameras/{id}/calibration` | Fit the camera to known points and keep the result. `400` if the fit is too poor to be a calibration |
 | DELETE `/api/vision/cameras/{id}/calibration` | Forget the camera's position |
 | GET `/api/vision/scene` | What the software believes is on the deck, for drawing over a picture |
@@ -866,6 +867,19 @@ running or the camera has no frame.
 | GET `/api/vision/cameras/{id}/baseline/image` | The picture itself |
 | POST `/api/vision/checks/deck` | Compare the deck in view with the deck model now, and return findings |
 | GET `/api/vision/observation` | The same check as a plain observation for a planner: per position, `deck_model`, `camera` (`occupied`, `empty` or `unknown`) and `agrees` (`true`, `false`, or `null` when no camera could tell), with `caveats`. Reads cameras and changes nothing |
+
+**Placing a camera from the deck cards.** The body is optional: `at` (the capture time of the picture
+to read, from a frame's `X-Captured-At` header, so the cards are read in the picture on screen),
+`card_thickness_mm`, and `raised_mm` (a height per deck position for a card laid on something, such as
+`{"5": 14.4}`). A card is taken to lie in the middle of its pad, as a plate does. The response has `calibration` (the fit, as from `/calibration/solve`, or `null`
+with `problem` saying why), `points` (send these to the PUT route to save), `markers` (every marker read:
+`id`, `position`, `role`, four `corners` in pixels), `cards` (per card: `markers_read`, `markers_used`,
+`used`, `error_px`, `note`), `standing` (positions whose standing marker was seen), `steadiness`
+(`deck_px` and `above_px`: about how far out the fit could be elsewhere on the deck and `above_mm` over
+it, which the fit's own error does not show), `messages`, `mirrored_picture` and `placed` (the options
+as applied). A card that does not line up with the others is left out and named in `messages`. `400` for
+an option that cannot be right, `409` when no deck location is taught, `503` when the camera has no
+recent picture or no longer holds the one asked for. Nothing is saved and nothing moves.
 
 **The deck check.** Each finding is `{check: "deck_occupancy", target, location, expected, observed,
 verdict, confidence, reason, camera, cameras, region_px, change}`. `verdict` is `ok`, `mismatch` or

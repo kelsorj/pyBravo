@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import time
 from functools import partial
 from typing import Any
@@ -18,7 +19,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
-from pybravo.vision import baselines, camera_calibration, checks
+from pybravo.vision import baselines, camera_calibration, card_reader, checks, deck_cards
 from pybravo.vision.config import (
     camera_config_from_dict,
     load_camera_configs,
@@ -245,6 +246,69 @@ async def camera_calibration_save(camera_id: str, request: dict[str, Any]) -> di
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not save the calibration: {exc}") from exc
     return {"camera": camera_id, "calibrated": True, "calibration": record}
+
+
+def _card_corners(request: dict[str, Any]) -> dict[int, list[float]]:
+    """Where each card's A1 corner is, from a request body. Anything that is not a place is refused."""
+    given = request.get("cards")
+    if not isinstance(given, dict) or not given:
+        raise HTTPException(status_code=400, detail="Say where a card on each deck position lies")
+    corners: dict[int, list[float]] = {}
+    for key, value in given.items():
+        try:
+            position, corner = int(key), [float(part) for part in value]
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"The place given for card {key!r} is not three numbers") from None
+        if position not in deck_cards.POSITIONS or len(corner) != 3 or not all(math.isfinite(part) for part in corner):
+            raise HTTPException(status_code=400, detail=f"The place given for card {key!r} is not usable")
+        corners[position] = corner
+    return corners
+
+
+@router.post("/cameras/{camera_id}/calibration/cards")
+async def camera_calibration_from_cards(camera_id: str, request: dict[str, Any]) -> dict[str, Any]:
+    """Read the printed deck cards in the camera's picture and place the camera from them. Saves nothing.
+
+    ``cards`` gives the A1 corner of a card seated on each deck position, in
+    machine millimetres with Z up. ``at`` picks the buffered picture nearest
+    that moment, so the cards are read in the picture a person is looking at;
+    without it the newest picture is used. The answer lists every marker
+    read, the cards used and left out, the points for a later save, and the
+    fit, which is null when the cards cannot place the camera.
+    """
+    corners = _card_corners(request)
+    at, hint = request.get("at"), request.get("focal_hint_px")
+    if at is None:
+        frame = _fresh_frame(camera_id, 5000)
+    else:
+        try:
+            moment = float(at)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="The moment given is not a time") from None
+        frame = _source(camera_id).ring.nearest(moment)
+        if frame is None or abs(frame.captured_at - moment) > 2.0:
+            raise HTTPException(status_code=503, detail=f"Camera {camera_id} no longer has that picture; take it again")
+    image = await asyncio.to_thread(checks.decode, frame.jpeg)
+    if image is None:
+        raise HTTPException(status_code=503, detail=f"Camera {camera_id} sent a picture that could not be read")
+    height, width = image.shape[:2]
+    try:
+        read = await asyncio.to_thread(card_reader.read_markers, image)
+        result = await asyncio.to_thread(card_reader.solve_from_cards, read["markers"], corners, width, height,
+                                         float(hint) if hint else None)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    solution = result["solution"]
+    # "Could be out by any amount" is not a number JSON can carry: it goes as null.
+    steadiness = result["steadiness"] and {key: value if math.isfinite(value) else None
+                                           for key, value in result["steadiness"].items()}
+    return {
+        "camera": camera_id, "width": width, "height": height, "captured_at": frame.captured_at,
+        "mirrored_picture": read["mirrored"], "markers": read["markers"],
+        "cards": result["cards"], "standing": result["standing"], "points": result["points"],
+        "calibration": camera_calibration.calibration_record(solution, result["points"]) if solution else None,
+        "steadiness": steadiness, "problem": result["problem"], "messages": result["messages"],
+    }
 
 
 @router.delete("/cameras/{camera_id}/calibration")

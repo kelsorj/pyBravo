@@ -427,11 +427,27 @@
             if you can: pad corners all lie in one plane.
             Do this again whenever the camera is moved or refocused.
           </p>
+          <p>
+            Or let the printed deck cards do the marking: seat a card on each position you can, black corner at the
+            back left, clear everything else off the deck, and press <strong>Find Cards</strong>. Every marker read
+            becomes four points. A card that is turned round or on the wrong position is left out and named. Take
+            the cards off the deck before anything moves.
+          </p>
           <div class="actions" style="align-items:center; flex-wrap:wrap;">
             <select id="pose-camera" aria-label="Camera"></select>
             <button id="btn-pose-picture" class="secondary">Take Picture</button>
+            <button id="btn-pose-cards" title="Takes a picture, reads the printed deck cards in it and places the camera from them. Nothing is saved until you press Save Position.">Find Cards</button>
             <span id="pose-status" class="preview-label"></span>
           </div>
+          <details id="pose-card-options" style="margin-top:8px;">
+            <summary class="preview-label" style="cursor:pointer;">Card options</summary>
+            <div class="actions" style="align-items:center; flex-wrap:wrap; margin-top:6px;">
+              <label class="preview-label" for="pose-card-thickness">Card thickness, mm</label>
+              <input id="pose-card-thickness" type="number" min="0" max="20" step="0.1" value="0" style="width:70px;" title="How thick a card is with whatever it is stuck to.">
+              <label class="preview-label" for="pose-card-raised">Cards stood on something</label>
+              <input id="pose-card-raised" type="text" placeholder="5=14.4" style="width:120px;" title="A deck position and how far its card is raised above the pad, in mm, such as 5=14.4 for a card laid on a plate 14.4 mm tall. Several are separated by commas. A raised card gives the camera points off the deck plane.">
+            </div>
+          </details>
           <div style="display:grid; grid-template-columns:minmax(0, 2fr) minmax(220px, 1fr); gap:14px; margin-top:10px;">
             <div>
               <div id="pose-stage" style="position:relative; line-height:0; cursor:crosshair; background:#000; border-radius:8px; overflow:hidden; min-height:160px;">
@@ -448,6 +464,7 @@
                 <button id="btn-pose-undo" class="secondary">Remove Last</button>
                 <button id="btn-pose-clear" class="secondary">Clear</button>
               </div>
+              <ul id="pose-cards" style="margin:10px 0 0; padding-left:0; list-style:none; font-size:12px;"></ul>
               <ol id="pose-marks" style="margin:10px 0 0; padding-left:20px; font-size:12px; max-height:220px; overflow:auto;"></ol>
             </div>
           </div>
@@ -961,10 +978,14 @@
     // ---- Camera position: mark known points in a picture, solve, save ----
     import { drawShapes, headReferencePoint, overlayShapes } from '/static/src/camera-overlay.js?v=1';
     import { describeFinding } from '/static/src/run-evidence.js?v=1';
+    import { CARD_COLOURS, cardMarks, cardRows, describeCardRead, markerOutlines, parseRaised, withoutLast } from '/static/src/deck-cards.js?v=1';
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const el = (id) => document.getElementById(id);
-    const pose = { cameraId: null, width: 0, height: 0, scene: null, marks: [], extra: [], solved: null, pictureUrl: null };
+    // marks: every known point in the picture, hand-marked or a corner of a card marker (those carry `card`).
+    // cards: the server's last read of the deck cards, or null.
+    const pose = { cameraId: null, width: 0, height: 0, scene: null, marks: [], extra: [], solved: null,
+                   pictureUrl: null, capturedAt: null, cards: null };
 
     async function getJson(path, options) {
       const response = await fetch(path, { cache: 'no-store', ...options });
@@ -1007,7 +1028,28 @@
         parts.push(outlines);
       }
       const radius = Math.max(4, pose.width / 160);
-      pose.marks.forEach((mark, index) => {
+      const solvedPoints = pose.solved ? pose.solved.points : null;
+      // Card markers are outlined, not circled: there are too many corners to number.
+      for (const outline of markerOutlines(pose.marks, solvedPoints, pose.cards ? pose.cards.markers : [])) {
+        const colour = CARD_COLOURS[outline.state];
+        const shape = document.createElementNS(SVG_NS, 'polygon');
+        shape.setAttribute('points', outline.corners.map((corner) => `${corner[0]},${corner[1]}`).join(' '));
+        shape.setAttribute('fill', 'none'); shape.setAttribute('stroke', colour);
+        shape.setAttribute('stroke-width', 2); shape.setAttribute('vector-effect', 'non-scaling-stroke');
+        parts.push(shape);
+        if (outline.caption) {
+          const text = document.createElementNS(SVG_NS, 'text');
+          text.setAttribute('x', Math.min(...outline.corners.map((corner) => corner[0])));
+          text.setAttribute('y', Math.min(...outline.corners.map((corner) => corner[1])) - 4);
+          text.setAttribute('fill', colour); text.setAttribute('font-size', Math.max(12, pose.width / 60));
+          text.setAttribute('font-family', 'system-ui, sans-serif'); text.setAttribute('paint-order', 'stroke');
+          text.setAttribute('stroke', 'rgba(0,0,0,0.8)'); text.setAttribute('stroke-width', 3);
+          text.textContent = outline.caption;
+          parts.push(text);
+        }
+      }
+      const byHand = pose.marks.map((mark, index) => ({ mark, index })).filter(({ mark }) => mark.card === undefined);
+      byHand.forEach(({ mark, index }, number) => {
         const error = pose.solved ? pose.solved.points[index]?.error_px : null;
         const colour = error === null || error === undefined ? '#ffffff' : error > 6 ? '#f27a7a' : '#52d273';
         const group = document.createElementNS(SVG_NS, 'g');
@@ -1021,13 +1063,20 @@
         text.setAttribute('fill', colour); text.setAttribute('font-size', Math.max(12, pose.width / 50));
         text.setAttribute('font-family', 'system-ui, sans-serif'); text.setAttribute('paint-order', 'stroke');
         text.setAttribute('stroke', 'rgba(0,0,0,0.8)'); text.setAttribute('stroke-width', 3);
-        text.textContent = String(index + 1);
+        text.textContent = String(number + 1);
         group.append(circle, text);
         parts.push(group);
       });
       layer.replaceChildren(...parts);
 
-      el('pose-marks').replaceChildren(...pose.marks.map((mark, index) => {
+      const rows = pose.cards ? cardRows(pose.cards.cards, pose.cards.standing, pose.marks, solvedPoints) : [];
+      el('pose-cards').replaceChildren(...rows.map((row) => {
+        const item = document.createElement('li');
+        item.textContent = row.text;
+        item.style.color = row.state === 'good' || row.state === 'pending' ? '' : CARD_COLOURS[row.state];
+        return item;
+      }));
+      el('pose-marks').replaceChildren(...byHand.map(({ mark, index }) => {
         const item = document.createElement('li');
         const error = pose.solved ? pose.solved.points[index]?.error_px : null;
         item.textContent = error === null || error === undefined ? mark.label : `${mark.label} — ${error.toFixed(1)} px out`;
@@ -1139,6 +1188,8 @@
         const response = await fetch(`/api/vision/cameras/${encodeURIComponent(cameraId)}/frame?max_stale_ms=5000`, { cache: 'no-store' });
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
         const blob = await response.blob();
+        // When the picture was taken, so the cards can be read in this picture and not a later one.
+        pose.capturedAt = Number(response.headers.get('X-Captured-At')) || null;
         if (pose.pictureUrl) URL.revokeObjectURL(pose.pictureUrl);
         pose.pictureUrl = URL.createObjectURL(blob);
         const image = el('pose-image');
@@ -1147,11 +1198,45 @@
         pose.width = image.naturalWidth;
         pose.height = image.naturalHeight;
         pose.marks = [];
+        pose.cards = null;
         pose.scene = await getJson('/api/vision/scene');
         say(`Picture taken (${pose.width} × ${pose.height}).`);
         changed();
+        return true;
       } catch (error) {
         say(`No picture: ${error.message}`);
+        return false;
+      }
+    }
+
+    // Read the printed deck cards in a fresh picture and place the camera from them. Saves nothing.
+    async function findCards() {
+      const body = {};
+      try {
+        body.raised_mm = parseRaised(el('pose-card-raised').value);
+      } catch (error) {
+        say(error.message);
+        return;
+      }
+      body.card_thickness_mm = Number(el('pose-card-thickness').value) || 0;
+      if (!(await takePicture())) return;
+      body.at = pose.capturedAt;
+      say('Looking for cards…');
+      try {
+        const result = await getJson(`/api/vision/cameras/${encodeURIComponent(pose.cameraId)}/calibration/cards`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        pose.cards = result;
+        pose.marks = cardMarks(result.points);
+        changed();
+        pose.solved = result.calibration;
+        el('btn-pose-save').disabled = !pose.solved || pose.solved.quality === 'poor';
+        el('pose-result').textContent = [...(pose.solved ? [describe(pose.solved)] : []), ...describeCardRead(result)].join('\n');
+        drawMarks();
+        const read = result.cards.length;
+        say(read ? `${read} card${read === 1 ? '' : 's'} read.` : 'No card was read.');
+      } catch (error) {
+        say(`Cards not read: ${error.message}`);
       }
     }
 
@@ -1247,8 +1332,9 @@
     el('pose-point').addEventListener('change', fillPointChoices);
     el('pose-camera').addEventListener('change', () => showSaved().catch((error) => say(error.message)));
     el('btn-pose-head').addEventListener('click', addHeadPoint);
-    el('btn-pose-undo').addEventListener('click', () => { pose.marks.pop(); changed(); });
-    el('btn-pose-clear').addEventListener('click', () => { pose.marks = []; changed(); });
+    el('btn-pose-cards').addEventListener('click', findCards);
+    el('btn-pose-undo').addEventListener('click', () => { pose.marks = withoutLast(pose.marks); changed(); });
+    el('btn-pose-clear').addEventListener('click', () => { pose.marks = []; pose.cards = null; changed(); });
     el('btn-pose-solve').addEventListener('click', solve);
     el('btn-pose-save').addEventListener('click', save);
     el('btn-pose-forget').addEventListener('click', forget);

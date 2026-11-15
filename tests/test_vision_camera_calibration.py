@@ -130,4 +130,6 @@ def test_each_camera_has_its_own_entry_and_a_damaged_file_reads_as_no_calibratio
     camera_calibration.calibration_file().write_text("cameras: [this is not\n")
     assert camera_calibration.load_all() == {} and camera_calibration.load("top") is None
     with pytest.raises(PoseError, match="At most"):
-        camera_calibration.parse_points([{"world": [0, 0, 0], "pixel": [0, 0]}] * 201)
+        camera_calibration.parse_points([{"world": [0, 0, 0], "pixel": [0, 0]}] * (camera_calibration.MAX_POINTS + 1))
+    # Room for a full set of deck cards: nine cards of seven markers of four corners each.
+    assert camera_calibration.MAX_POINTS >= 9 * 7 * 4 + 20
