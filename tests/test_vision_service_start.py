@@ -143,3 +143,18 @@ def test_video_port_follows_the_server_port_unless_told_otherwise(monkeypatch):
 
 def test_video_address_route_is_in_the_api_schema():
     assert "/api/vision/video" in server.app.openapi()["paths"]
+
+
+def test_vision_service_gives_up_waiting_for_viewers_when_asked_to_stop(monkeypatch):
+    """A video stream never ends by itself, so a stop with no time limit never finishes."""
+    import uvicorn
+
+    from pybravo import vision_service
+
+    started = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: started.update(options))
+    monkeypatch.setattr(vision_service, "_request_camera_access", lambda: None)
+    monkeypatch.setenv("PYBRAVO_VISION_SERVICE_URL", "http://127.0.0.1:8123")
+    vision_service.main()
+    assert started["host"] == "127.0.0.1" and started["port"] == 8123
+    assert 0 < started["timeout_graceful_shutdown"] <= 5

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import time
@@ -749,7 +750,13 @@ def main(host: str | None = None, port: int | None = None) -> None:
     configure_logging()
     _request_camera_access()
     default_host, default_port = _listen_address()
-    uvicorn.run(app, host=host or default_host, port=port or default_port)
+    options: dict[str, Any] = {}
+    if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config.__init__).parameters:
+        # A video stream never ends by itself. Without a limit, a service asked
+        # to stop while a page is watching waits for ever, still holding the
+        # cameras, and a new service then has to fight it for them.
+        options["timeout_graceful_shutdown"] = 3
+    uvicorn.run(app, host=host or default_host, port=port or default_port, **options)
 
 
 if __name__ == "__main__":  # pragma: no cover
