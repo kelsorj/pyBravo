@@ -8,6 +8,7 @@ cannot hold up the others.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import time
 from functools import partial
@@ -348,6 +349,10 @@ def _deck_check_for(camera_id: str, request: dict[str, Any], max_stale_ms: int) 
     if reference_image is None or current is None:
         report["reason"] = "a picture could not be read"
         return report
+    current, _, problem = checks.steady(reference_image, current)
+    if problem:
+        report["reason"] = "it has moved since its picture of the empty deck was taken; solve its position and take the picture again"
+        return report
     report.update(usable=True, frame_seq=frame.seq, captured_at=frame.captured_at)
     report["findings"] = checks.check_deck(
         camera=camera_id, matrix=calibration["model"]["matrix"], reference=reference_image, current=current,
@@ -414,6 +419,10 @@ def _region_check_for(camera_id: str, request: dict[str, Any], max_stale_ms: int
     if reference_image is None or current is None:
         report["reason"] = "a picture could not be read"
         return report
+    current, _, problem = checks.steady(reference_image, current)
+    if problem:
+        report["reason"] = "it moved during the step, so before and after cannot be compared"
+        return report
     report.update(usable=True, frame_seq=frame.seq, captured_at=frame.captured_at,
                   reference_captured_at=earlier.captured_at)
     report["findings"] = [checks.check_region(
@@ -460,6 +469,31 @@ async def check_region(request: dict[str, Any]) -> dict[str, Any]:
         "findings": findings,
         "cameras": [{key: value for key, value in report.items() if key != "findings"} for report in reports],
     }
+
+
+def _compare_pair(pair: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {"id": pair.get("id")}
+    try:
+        reference = checks.decode(base64.b64decode(pair["reference"]))
+        current = checks.decode(base64.b64decode(pair["current"]))
+    except (KeyError, TypeError, ValueError):
+        reference = current = None
+    if reference is None or current is None:
+        return {**result, "verdict": "unknown", "reason": "a picture could not be read", "changed": None, "cells": []}
+    return {**result, **checks.compare_pictures(reference, current)}
+
+
+@router.post("/compare/pictures")
+async def compare_pictures(request: dict[str, Any]) -> dict[str, Any]:
+    """Compare pairs of pictures from the same camera.
+
+    Body: ``{"pairs": [{"id", "reference": <base64 JPEG>, "current": <base64 JPEG>}]}``, at most 40 pairs.
+    Used to compare each step of a run with the same step of a reference run. No camera is involved.
+    """
+    pairs = request.get("pairs")
+    if not isinstance(pairs, list) or len(pairs) > 40:
+        raise HTTPException(status_code=400, detail="Between 0 and 40 pairs of pictures are compared at a time")
+    return {"results": [await asyncio.to_thread(_compare_pair, pair) for pair in pairs]}
 
 
 @router.post("/cameras/{camera_id}/control")

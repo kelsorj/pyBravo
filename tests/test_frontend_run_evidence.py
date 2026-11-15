@@ -314,3 +314,33 @@ def test_the_control_panel_reports_what_the_cameras_see_without_changing_anythin
     assert "confirm by looking" in report
     # It only reads: the one request it makes is the check itself.
     assert report.count("visionFetch(") == 1 and "apiCall(" not in report and "fetch(`" not in report
+
+
+# -- comparing with a reference run ---------------------------------------------------
+
+
+@needs_node
+def test_a_comparison_is_summarised_and_indexed_by_picture():
+    comparison = {
+        "summary": {"same": 10, "different": 1, "unclear": 1, "unknown": 2}, "only_in_run": 2, "only_in_reference": 0,
+        "pictures": [{"file": "frames/000002-top.jpg", "verdict": "same"},
+                     {"file": "frames/000004-top.jpg", "verdict": "different", "cells": [{"box": [0, 0, 50, 50]}]}],
+    }
+    assert _evidence("evidence.describeComparison(data)", comparison) == (
+        "10 of 14 step pictures look the same as the reference, 1 differ, 1 differ a little, "
+        "2 could not be compared. 2 picture(s) of this run have no counterpart.")
+    assert _evidence("evidence.describeComparison(data)", {"summary": {}}) == (
+        "No pictures of this run have a counterpart in the reference run.")
+    by_file = _evidence("evidence.comparisonByFile(data)", comparison)
+    assert by_file["frames/000004-top.jpg"]["verdict"] == "different" and len(by_file) == 2
+    assert _evidence("evidence.comparisonByFile(null)") == {}
+    assert set(_evidence("Object.keys(evidence.COMPARISON_LABELS)")) == {"same", "different", "unclear", "unknown"}
+
+
+def test_the_runs_page_marks_a_reference_and_compares_against_it():
+    page = (ROOT / "frontend" / "runs.html").read_text(encoding="utf-8")
+    assert "compareWithReference(record.id)" in page and "/compare`" in page
+    assert "setReference(record, !record.reference)" in page
+    # Only a run that completed is offered as a reference, as the server also insists.
+    assert "if (record.status === 'completed') {" in page
+    assert "Pictures can differ for reasons that do not matter" in page

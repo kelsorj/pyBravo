@@ -216,6 +216,44 @@ class RunStore:
             raise KeyError(relative)
         return target
 
+    def set_reference(self, run_id: str, reference: bool) -> dict[str, Any]:
+        """Make a finished run the reference for its workflow, or stop it being one.
+
+        A workflow has at most one reference per mode: marking a run unmarks
+        the others of the same workflow and mode. A run that is still going,
+        or that did not complete, cannot be a reference.
+        """
+        path = self._path(run_id)
+        if self.is_active(run_id):
+            raise RuntimeError(f"Run {run_id} is still going")
+        meta = _read_json(path / "run.json")
+        if reference and meta.get("status") != "completed":
+            raise ValueError("Only a run that completed can be a reference")
+        if reference:
+            for other in self.list(limit=10000):
+                if (other.get("reference") and other["id"] != run_id
+                        and other.get("workflow_id") == meta.get("workflow_id") and other.get("mode") == meta.get("mode")):
+                    other_path = self.root / other["id"] / "run.json"
+                    other_meta = _read_json(other_path)
+                    other_meta["reference"] = False
+                    _write_json(other_path, other_meta)
+        meta["reference"] = bool(reference)
+        _write_json(path / "run.json", meta)
+        return meta
+
+    def reference_for(self, workflow_id: Any, mode: Any) -> str | None:
+        """The reference run for a workflow and mode, if one is marked."""
+        if workflow_id is None:
+            return None
+        for record in self.list(limit=10000):
+            if record.get("reference") and record.get("workflow_id") == workflow_id and record.get("mode") == mode:
+                return str(record["id"])
+        return None
+
+    def run_dir(self, run_id: str) -> Path:
+        """A run's folder. KeyError for an unknown run."""
+        return self._path(run_id)
+
     def delete(self, run_id: str) -> None:
         """Remove a run and everything in it. An active run is refused."""
         path = self._path(run_id)

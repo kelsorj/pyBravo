@@ -93,8 +93,9 @@
 
   <script type="module">
     import {
-      VIEW_EVENT_TYPES, checkPicture, createClipPlayer, describeCheck, describeFinding, describeRun, findingsToShow,
-      formatClock, phaseLabel, pictureLabel, pictureTile, stepsFromEvents, taskLabel,
+      COMPARISON_COLOURS, COMPARISON_LABELS, VIEW_EVENT_TYPES, checkPicture, comparisonByFile, createClipPlayer,
+      describeCheck, describeComparison, describeFinding, describeRun, findingsToShow, formatClock, phaseLabel,
+      pictureLabel, pictureTile, showComparison, stepsFromEvents, taskLabel,
     } from '/static/src/run-evidence.js?v=dev';
 
     const API_BASE = window.location.origin;
@@ -102,6 +103,8 @@
     const viewEl = document.getElementById('run-view');
     let selected = null;
     let refreshTimer = null;
+    let knownRuns = [];
+    let comparison = null;          // the last comparison made, and the run it is of
 
     function make(tag, className, text) {
       const node = document.createElement(tag);
@@ -128,6 +131,7 @@
         listEl.replaceChildren(make('div', 'empty', `Could not load runs: ${error.message}`));
         return;
       }
+      knownRuns = data.runs;
       document.getElementById('runs-root').textContent = `Kept in ${data.root}`;
       if (!data.runs.length) {
         listEl.replaceChildren(make('div', 'empty', 'No runs yet. Simulate or run a workflow in the Designer.'));
@@ -138,7 +142,7 @@
         item.type = 'button';
         item.setAttribute('aria-current', String(run.id === selected));
         item.append(
-          make('span', 'name', run.workflow_name || run.workflow_id || run.id),
+          make('span', 'name', `${run.reference ? '★ ' : ''}${run.workflow_name || run.workflow_id || run.id}`),
           make('span', 'when', when(run.started_at)),
           make('span', 'what', describeRun(run)),
         );
@@ -163,8 +167,18 @@
           const figure = make('figure');
           const label = pictureLabel(step.taskName, picture.phase);
           const caption = step.taskName === 'flow/End' ? picture.camera : `${phaseLabel(picture.phase)} · ${picture.camera}`;
-          figure.append(pictureTile({ apiBase: API_BASE, runId, picture, label, height: 132 }),
-                        make('figcaption', '', caption));
+          const tile = pictureTile({ apiBase: API_BASE, runId, picture, label, height: 132 });
+          const compared = comparison && comparison.runId === runId ? comparison.byFile[picture.file] : null;
+          if (compared) {
+            // Compared with the reference: the border says how, and a click shows the two side by side.
+            tile.style.border = `3px solid ${COMPARISON_COLOURS[compared.verdict] || '#8a8fa8'}`;
+            tile.title = `${COMPARISON_LABELS[compared.verdict] || compared.verdict}. Click to see both.`;
+            tile.addEventListener('click', (event) => {
+              event.stopImmediatePropagation();
+              showComparison({ apiBase: API_BASE, runId, referenceId: comparison.referenceId, item: compared, label });
+            }, true);
+          }
+          figure.append(tile, make('figcaption', '', compared ? `${caption} · ${COMPARISON_LABELS[compared.verdict] || ''}` : caption));
           row.append(figure);
         }
         card.append(row);
@@ -241,6 +255,24 @@
       titles.append(make('div', 'sub', `${when(record.started_at)} · ${describeRun(record)}${profile}`));
       titles.append(make('div', 'sub', `Run ${record.id}`));
       const actions = make('div');
+      actions.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;';
+      // The reference for this workflow, if another run is marked as it.
+      const reference = knownRuns.find((run) => run.reference && run.id !== record.id
+        && run.workflow_id === record.workflow_id && run.mode === record.mode);
+      if (reference) {
+        const compare = make('button', '', 'Compare with Reference');
+        compare.type = 'button';
+        compare.title = `Lay each step picture beside the same step of the reference run from ${when(reference.started_at)}.`;
+        compare.addEventListener('click', () => compareWithReference(record.id));
+        actions.append(compare);
+      }
+      if (record.status === 'completed') {
+        const mark = make('button', '', record.reference ? 'Stop Using as Reference' : 'Use as Reference');
+        mark.type = 'button';
+        mark.title = 'A reference is a run that went well. Later runs of the same workflow can be compared with it, picture by picture.';
+        mark.addEventListener('click', () => setReference(record, !record.reference));
+        actions.append(mark);
+      }
       const remove = make('button', 'danger', 'Delete run');
       remove.type = 'button';
       remove.disabled = record.status === 'running';
@@ -249,6 +281,13 @@
       head.append(titles, actions);
 
       const parts = [head];
+      if (record.reference) parts.push(make('div', 'notice', 'This run is the reference for its workflow.'));
+      if (comparison && comparison.runId === record.id) {
+        const note = make('div', 'notice', `Compared with the reference run from ${when(comparison.referenceStartedAt)}: ${describeComparison(comparison.result)} `
+          + 'Pictures can differ for reasons that do not matter, and look alike when something small does. Click a picture to see both.');
+        for (const extra of comparison.result.notes || []) note.textContent += ` ${extra}`;
+        parts.push(note);
+      }
       if (record.status === 'interrupted') {
         parts.push(make('div', 'notice', 'The server stopped before this run did, so its record ends early.'));
       }
@@ -277,6 +316,31 @@
       await refreshList();
       // A run still going is read again until it ends.
       if (record.status === 'running') refreshTimer = setTimeout(() => showRun(runId), 2000);
+    }
+
+    async function setReference(record, reference) {
+      const response = await fetch(`${API_BASE}/api/runs/${encodeURIComponent(record.id)}/reference`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reference }),
+      });
+      if (!response.ok) {
+        window.alert((await response.json().catch(() => ({}))).detail || 'Could not change the reference.');
+        return;
+      }
+      await refreshList();
+      await showRun(record.id);
+    }
+
+    async function compareWithReference(runId) {
+      viewEl.querySelector('.run-head')?.insertAdjacentElement('afterend', make('div', 'notice', 'Comparing with the reference run…'));
+      try {
+        const result = await getJson(`/api/runs/${encodeURIComponent(runId)}/compare`);
+        comparison = { runId, referenceId: result.reference_id, referenceStartedAt: result.reference_started_at,
+                       result, byFile: comparisonByFile(result) };
+      } catch (error) {
+        comparison = null;
+        window.alert(`Could not compare: ${error.message}`);
+      }
+      await showRun(runId);
     }
 
     async function deleteRun(record) {

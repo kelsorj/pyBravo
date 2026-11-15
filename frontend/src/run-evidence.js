@@ -406,6 +406,90 @@ export function createClipPlayer(container, { apiBase, runId, file }) {
     return { stop };
 }
 
+// ── Comparing with a reference run ───────────────────────────────────
+
+export const COMPARISON_LABELS = {
+    same: 'Same as the reference', different: 'Differs from the reference',
+    unclear: 'Differs a little from the reference', unknown: 'Could not be compared',
+};
+
+export const COMPARISON_COLOURS = { same: '#52d273', different: '#f27a7a', unclear: '#f0c35b', unknown: '#8a8fa8' };
+
+// A comparison's results, by the picture file each is about.
+export function comparisonByFile(comparison) {
+    const found = {};
+    for (const item of (comparison && comparison.pictures) || []) found[item.file] = item;
+    return found;
+}
+
+// One line saying how a run compares with its reference.
+export function describeComparison(comparison) {
+    const summary = (comparison && comparison.summary) || {};
+    const total = (summary.same || 0) + (summary.different || 0) + (summary.unclear || 0) + (summary.unknown || 0);
+    if (!total) return 'No pictures of this run have a counterpart in the reference run.';
+    const parts = [`${summary.same || 0} of ${total} step pictures look the same as the reference`];
+    if (summary.different) parts.push(`${summary.different} differ`);
+    if (summary.unclear) parts.push(`${summary.unclear} differ a little`);
+    if (summary.unknown) parts.push(`${summary.unknown} could not be compared`);
+    let text = `${parts.join(', ')}.`;
+    if (comparison.only_in_run) text += ` ${comparison.only_in_run} picture(s) of this run have no counterpart.`;
+    if (comparison.only_in_reference) text += ` ${comparison.only_in_reference} picture(s) of the reference have none here.`;
+    return text;
+}
+
+// This run's picture beside the reference's, with the places that differ boxed.
+export function showComparison({ apiBase, runId, referenceId, item, label }) {
+    const close = () => {
+        overlay.remove();
+        document.removeEventListener('keydown', onKey);
+    };
+    const onKey = (event) => {
+        if (event.key === 'Escape') close();
+    };
+    const side = (title, url, cells) => {
+        const frame = element('div', { style: 'position:relative;line-height:0;' });
+        const image = element('img', { src: url, alt: title, style: 'display:block;width:100%;height:auto;border-radius:6px;' });
+        frame.append(image);
+        if (cells && cells.length && item.width && item.height) {
+            const layer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            layer.setAttribute('viewBox', `0 0 ${item.width} ${item.height}`);
+            layer.setAttribute('preserveAspectRatio', 'none');
+            layer.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;';
+            for (const cell of cells) {
+                const [x0, y0, x1, y1] = cell.box;
+                const box = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                box.setAttribute('x', x0);
+                box.setAttribute('y', y0);
+                box.setAttribute('width', x1 - x0);
+                box.setAttribute('height', y1 - y0);
+                box.setAttribute('fill', 'rgba(242,122,122,0.18)');
+                box.setAttribute('stroke', '#f27a7a');
+                box.setAttribute('stroke-width', '1.5');
+                box.setAttribute('vector-effect', 'non-scaling-stroke');
+                layer.append(box);
+            }
+            frame.append(layer);
+        }
+        return element('div', { style: 'display:grid;gap:6px;min-width:0;' }, [
+            element('div', { text: title, style: 'color:#ddd;font:13px system-ui,sans-serif;' }), frame,
+        ]);
+    };
+    const verdict = COMPARISON_LABELS[item.verdict] || item.verdict;
+    const overlay = element('div', {
+        style: 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.9);display:grid;align-content:center;gap:12px;'
+            + 'padding:24px;cursor:zoom-out;overflow:auto;',
+        onclick: close,
+    }, [
+        element('div', { text: `${label}: ${verdict}${item.reason ? ` (${item.reason})` : ''}. Boxes mark where the two pictures differ.`, style: `color:${COMPARISON_COLOURS[item.verdict] || '#fff'};font:14px system-ui,sans-serif;` }),
+        element('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:12px;' }, [
+            side('Reference run', runFileUrl(apiBase, referenceId, item.reference_file), null),
+            side('This run', runFileUrl(apiBase, runId, item.file), item.cells),
+        ]),
+    ]);
+    document.addEventListener('keydown', onKey);
+    document.body.append(overlay);
+}
+
 // ── Camera checks ────────────────────────────────────────────────────
 
 // Choices for one step's own setting: the workflow's, or one of the four.
@@ -571,7 +655,8 @@ export function showCheckHold({ apiBase, event, onAnswer }) {
 if (typeof window !== 'undefined') {
     window.PyBravoRunEvidence = {
         runFileUrl, formatClock, statusLabel, taskLabel, describeRun, stepsFromEvents, describeOffset, phaseLabel,
-        pictureLabel, STEP_CHECK_CHOICES, STEP_CHECKS, DECK_CHECK_POLICIES, describeCheck, describeFinding, findingsToShow, checkPicture, showCheckHold,
+        pictureLabel, COMPARISON_LABELS, COMPARISON_COLOURS, comparisonByFile, describeComparison, showComparison,
+        STEP_CHECK_CHOICES, STEP_CHECKS, DECK_CHECK_POLICIES, describeCheck, describeFinding, findingsToShow, checkPicture, showCheckHold,
         showPicture, pictureTile, createEvidenceStrip, createClipPlayer, VIEW_EVENT_TYPES,
     };
 }

@@ -766,7 +766,14 @@ def _get_run_store() -> RunStore:
     return _run_store
 
 
-app.include_router(build_runs_router(lambda: _get_run_store()))
+async def _compare_run_pictures(pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Have the vision service judge pairs of pictures. It holds the image libraries; this server does not."""
+    result = await vision_routes.vision_call(
+        _vision_client().request_json, "/compare/pictures", method="POST", payload={"pairs": pairs}, timeout=60.0)
+    return list(result.get("results") or [])
+
+
+app.include_router(build_runs_router(lambda: _get_run_store(), compare=_compare_run_pictures))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

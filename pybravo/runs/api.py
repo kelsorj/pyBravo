@@ -3,21 +3,84 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from pybravo.runs.compare import compare_runs
 from pybravo.runs.store import RunStore
 
 _MEDIA_TYPES = {".jpg": "image/jpeg", ".json": "application/json", ".jsonl": "application/x-ndjson"}
 
 
-def build_runs_router(store: Callable[[], RunStore]) -> APIRouter:
-    """Routes under ``/api/runs``. ``store`` returns the run store in use."""
+def build_runs_router(store: Callable[[], RunStore],
+                      compare: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None) -> APIRouter:
+    """Routes under ``/api/runs``.
+
+    ``store`` returns the run store in use. ``compare`` judges pairs of
+    pictures (the vision service does this); without it, runs cannot be
+    compared.
+    """
     router = APIRouter()
     meta = {"tags": ["Runs"]}
+
+    @router.put("/api/runs/{run_id}/reference", summary="Make a run the reference for its workflow", **meta)
+    async def set_reference(run_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        """Body ``{"reference": true}`` or ``false``. A workflow has one reference per mode; marking a run
+        unmarks the others. Only a run that completed can be one."""
+        try:
+            return await asyncio.to_thread(store().set_reference, run_id, bool(request.get("reference")))
+        except KeyError:
+            raise _missing(run_id) from None
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @router.get("/api/runs/{run_id}/compare", summary="Compare a run with a reference run, picture by picture", **meta)
+    async def compare_run(run_id: str, reference: str | None = None) -> dict[str, Any]:
+        """Each step picture of the run against the picture taken at the same point of the reference.
+
+        ``reference`` names the run to compare with; without it, the reference marked for the run's
+        workflow and mode is used. Each picture comes back ``same``, ``different``, ``unclear`` or
+        ``unknown``, with the cells of the picture that changed. Pictures differ for reasons that do
+        not matter and can look alike when something small does: this is a way to look, not a verdict.
+        """
+        if compare is None:
+            raise HTTPException(status_code=503, detail="Comparing runs needs the vision service")
+        try:
+            record = await asyncio.to_thread(store().get, run_id)
+        except KeyError:
+            raise _missing(run_id) from None
+        other = reference or await asyncio.to_thread(store().reference_for, record.get("workflow_id"),
+                                                     record.get("mode"))
+        if not other:
+            raise HTTPException(status_code=404, detail="This workflow has no reference run yet")
+        if other == run_id:
+            raise HTTPException(status_code=400, detail="A run cannot be compared with itself")
+        try:
+            other_record = await asyncio.to_thread(store().get, other)
+            wanted = {"workflow:evidence"}
+            run_events = await asyncio.to_thread(store().events, run_id, 0, 200000, wanted)
+            reference_events = await asyncio.to_thread(store().events, other, 0, 200000, wanted)
+            run_dir, reference_dir = store().run_dir(run_id), store().run_dir(other)
+        except KeyError:
+            raise _missing(other) from None
+
+        async def read(path) -> bytes:
+            return await asyncio.to_thread(path.read_bytes)
+
+        try:
+            result = await compare_runs(run_dir, reference_dir, run_events, reference_events, compare, read)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"The pictures could not be compared: {exc}") from exc
+        notes = []
+        if other_record.get("workflow_id") != record.get("workflow_id"):
+            notes.append("These are runs of different workflows.")
+        if other_record.get("mode") != record.get("mode"):
+            notes.append("One of these runs was simulated and the other was not.")
+        return {"run_id": run_id, "reference_id": other, "reference_started_at": other_record.get("started_at"),
+                "notes": notes, **result}
 
     def _missing(run_id: str) -> HTTPException:
         return HTTPException(status_code=404, detail=f"No run {run_id}")

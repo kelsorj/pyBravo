@@ -492,6 +492,22 @@ hold, delay or stop a run:
 - Operations run by hand from the control panel, outside a workflow, are not
   recorded.
 
+**Comparing with a run that went well.** On the Runs page, a run that completed
+can be marked **Use as Reference** for its workflow. Any other run of the same
+workflow then offers **Compare with Reference**: each step picture is laid
+beside the picture taken at the same point of the reference run, and marked
+*same*, *differs*, *differs a little* or *could not be compared*. Click a
+picture to see the two side by side with the places that differ boxed.
+
+This needs no knowledge of what to look for: a plate missing, tips not picked
+up or a lid left on all show as a step that no longer looks like the reference.
+It is a way to look, not a verdict. Pictures differ for reasons that do not
+matter (a hand in the background, a lamp switched on) and can look alike when
+something small has changed. A little camera shake is taken out before
+comparing; a camera that has been knocked is reported as moved, and its
+pictures are not compared. A workflow has one reference for runs on the
+instrument and one for simulated runs.
+
 **How long it is kept.** The oldest finished runs are removed once the folder
 passes 20 GB or a run is older than 30 days. Both limits can be changed or
 turned off; see [configuration](configuration.md). A run can also be deleted

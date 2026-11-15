@@ -7,6 +7,7 @@ and when it cannot see, it says unknown instead of passing.
 """
 
 import numpy as np
+import pytest
 
 from pybravo.vision import checks
 from tests.fakes import render
@@ -276,3 +277,62 @@ def test_where_tips_would_be_follows_the_head_and_the_tip_length():
         assert vision_scene.tips_box(positions, HEAD, unknown) is None
     assert vision_scene.tips_box({"X": 1.0}, HEAD, 46.0) is None
     assert vision_scene.tips_box(positions, {**HEAD, "teach_tip_length_mm": None}, 46.0) is None
+
+
+# -- one whole picture against another -----------------------------------------------
+
+
+def test_the_same_scene_twice_is_the_same_through_noise_light_and_shake():
+    reference = render.render(ABOVE, scene((2, 7)))
+    for picture in ({"noise": 4.0}, {"brightness": 0.8, "noise": 3.0}, {"shift": (1.0, -1.0), "noise": 2.0}):
+        result = checks.compare_pictures(reference, render.render(ABOVE, scene((2, 7)), **picture))
+        assert result["verdict"] == "same", (picture, result["changed"])
+
+
+def test_a_plate_in_the_wrong_place_is_found_and_located():
+    reference = render.render(ABOVE, scene((2, 7)))
+    current = render.render(ABOVE, scene((2, 8)), noise=3.0)          # 7 is empty, 8 has the plate
+    result = checks.compare_pictures(reference, current)
+    assert result["verdict"] == "different" and result["changed_cells"] >= checks.PICTURE_DIFFERENT_CELLS
+    assert result["grid"] == [16, 12] and result["width"] == 800
+    # The cells that changed are where positions 7 and 8 are, not all over the picture.
+    regions = {}
+    for location in (2, 7, 8):
+        outline = np.array(checks.projection.project_box(ABOVE.matrix.tolist(), **{
+            "lower": region(location)["lower_mm"], "upper": region(location)["upper_mm"]})["outline"])
+        regions[location] = (outline[:, 0].min(), outline[:, 1].min(), outline[:, 0].max(), outline[:, 1].max())
+
+    def touches(cell, box):
+        x0, y0, x1, y1 = cell["box"]
+        return x0 < box[2] and x1 > box[0] and y0 < box[3] and y1 > box[1]
+
+    assert any(touches(cell, regions[7]) for cell in result["cells"])
+    assert any(touches(cell, regions[8]) for cell in result["cells"])
+    assert len(result["cells"]) < 60
+
+
+def test_pictures_that_cannot_be_compared_are_unknown():
+    reference = render.render(ABOVE, scene())
+    assert checks.compare_pictures(reference, reference[::2, ::2].copy())["verdict"] == "unknown"
+    dark = (reference.astype(float) * 0.04).astype(np.uint8)
+    assert checks.compare_pictures(reference, dark)["verdict"] == "unknown"
+
+
+def test_one_plate_more_or_less_is_a_difference_and_camera_shake_is_not():
+    reference = render.render(ABOVE, scene((2,)))
+    for shift in ((1.5, -1.0), (3.0, 2.0), (-6.0, 4.0)):
+        shaken = checks.compare_pictures(reference, render.render(ABOVE, scene((2,)), noise=3.0, shift=shift))
+        assert shaken["verdict"] == "same" and shaken["changed_cells"] == 0, shift
+        assert shaken["shake_px"] == pytest.approx(list(shift), abs=0.6)
+    for occupied in ((2, 7), (2, 3), ()):
+        result = checks.compare_pictures(reference, render.render(ABOVE, scene(occupied), noise=3.0, shift=(3.0, -2.0)))
+        assert result["verdict"] == "different", occupied
+
+
+def test_a_camera_that_has_been_knocked_is_reported_as_moved_not_as_a_changed_deck():
+    reference = render.render(ABOVE, scene((2,)))
+    knocked = render.render(ABOVE, scene((2,)), noise=3.0, shift=(22.0, -5.0))
+    result = checks.compare_pictures(reference, knocked)
+    assert result["verdict"] == "unknown" and result["reason"] == checks.CAMERA_MOVED
+    picture, shift, problem = checks.steady(reference, knocked)
+    assert problem == checks.CAMERA_MOVED and shift is None and picture is knocked

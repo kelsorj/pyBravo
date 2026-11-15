@@ -945,6 +945,8 @@ it is for.
 | GET `/api/runs/{run_id}/events` | The run's events in order. `after=<run_seq>` skips up to a sequence number, `types=a,b` keeps only those types, `limit` caps the count |
 | GET `/api/runs/{run_id}/files/{name}` | A stored file: a picture (`frames/...jpg`) or a clip's index (`clips/.../index.json`) |
 | DELETE `/api/runs/{run_id}` | Removes the run and its pictures. Cannot be undone. `409` for a run still going |
+| PUT `/api/runs/{run_id}/reference` | `{"reference": true}` makes a completed run the reference for its workflow and mode, replacing any other; `false` stops it being one. `409` for a run that did not complete |
+| GET `/api/runs/{run_id}/compare` | Each step picture against the picture taken at the same point of the reference run (`reference=<run id>` to name one). Returns `pictures`, each with `verdict` (`same`, `different`, `unclear`, `unknown`), `file`, `reference_file` and the `cells` that changed, plus a `summary`. `404` when the workflow has no reference |
 
 `status` is `running`, `completed`, `aborted`, `error`, or `interrupted` when the server stopped
 before the run did. Unknown runs and files are `404`; a file name that could reach outside the run's

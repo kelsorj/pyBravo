@@ -228,3 +228,18 @@ async def test_the_main_server_asks_about_the_deck_model_as_it_stands(hub):
     with pytest.raises(HTTPException) as off:
         await routes[("/api/vision/checks/deck", "POST")]()
     assert off.value.status_code == 404
+
+
+async def test_a_camera_knocked_since_its_empty_deck_picture_takes_no_part(hub):
+    source = hub.get("top")
+    calibrate()
+    source.show(render.render(ABOVE, scene()))
+    await hub_api.camera_baseline_capture("top")
+    source.show(render.render(ABOVE, scene(), shift=(24.0, 6.0)))              # same deck, camera pushed aside
+    result = await hub_api.check_deck({"locations": ask()})
+    assert {finding["verdict"] for finding in result["findings"]} == {"unknown"}
+    assert "has moved since its picture of the empty deck" in result["cameras"][0]["reason"]
+    # A little vibration is not a move: the same deck still passes.
+    source.show(render.render(ABOVE, scene(), shift=(2.5, -1.5), noise=3.0))
+    result = await hub_api.check_deck({"locations": ask()})
+    assert {finding["verdict"] for finding in result["findings"]} == {"ok"}

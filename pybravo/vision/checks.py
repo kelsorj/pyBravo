@@ -22,6 +22,7 @@ Limits worth knowing:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -252,6 +253,105 @@ def check_region(*, camera: str, matrix: Any, reference: np.ndarray, current: np
         return finding
     finding["verdict"] = "ok" if finding["observed"] == expected else "mismatch"
     return finding
+
+
+# -- one whole picture against another ------------------------------------------
+
+GRID_COLUMNS = 16
+GRID_ROWS = 12
+# One plate fills about six cells of this grid from a camera that sees the
+# whole deck. Three or more clearly changed cells is "different"; none or one
+# is "same" (a single cell flickers at a hard edge); two is left unclear.
+PICTURE_DIFFERENT_CELLS = 3
+PICTURE_SAME_CELLS = 1
+# A fixed camera still moves a little: a knock, vibration from the instrument.
+# Up to this many pixels of shift is taken out before comparing. More than
+# that means the camera has moved and its pictures no longer line up.
+MAX_SHAKE_PX = 8.0
+
+
+def shake_between(reference: np.ndarray, current: np.ndarray) -> tuple[float, float, float]:
+    """How far the current picture is shifted against the reference, and how sure that is.
+
+    Returns (dx, dy, confidence) in pixels, by phase correlation of the two
+    whole pictures. Confidence is low when the scenes differ too much to line up.
+    """
+    a = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    b = cv2.cvtColor(current, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    window = cv2.createHanningWindow((a.shape[1], a.shape[0]), cv2.CV_32F)
+    (dx, dy), confidence = cv2.phaseCorrelate(a, b, window)
+    return float(dx), float(dy), float(confidence)
+
+
+CAMERA_MOVED = "the camera has moved since the earlier picture, so the two no longer line up"
+
+
+def steady(reference: np.ndarray, current: np.ndarray) -> tuple[np.ndarray, tuple[float, float] | None, str]:
+    """The current picture with any small shake against the reference taken out.
+
+    Returns the picture, the shift removed, and a problem. The problem is
+    ``CAMERA_MOVED`` when the two pictures line up only with a shift too large
+    to be shake: a camera that has been knocked makes every comparison with
+    its older pictures meaningless. When the pictures cannot be lined up with
+    confidence (the scenes differ too much), the picture is returned untouched
+    with no shift and no problem.
+    """
+    if reference.shape != current.shape:
+        return current, None, ""
+    dx, dy, confidence = shake_between(reference, current)
+    if confidence < 0.15:
+        return current, None, ""
+    if math.hypot(dx, dy) > MAX_SHAKE_PX:
+        return current, None, CAMERA_MOVED
+    if math.hypot(dx, dy) < 0.3:
+        return current, (0.0, 0.0), ""
+    move = np.float32([[1, 0, -dx], [0, 1, -dy]])
+    aligned = cv2.warpAffine(current, move, (current.shape[1], current.shape[0]), flags=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_REPLICATE)
+    return aligned, (dx, dy), ""
+
+
+def compare_pictures(reference: np.ndarray, current: np.ndarray) -> dict[str, Any]:
+    """Where two pictures from the same fixed camera differ, cell by cell.
+
+    The picture is cut into a grid and each cell compared as a region is in a
+    deck check, so a change of lighting everywhere is not a difference and a
+    change in one place is found and located. Returns the share of cells that
+    clearly changed, the cells themselves, and a verdict: ``same``,
+    ``different`` or ``unclear``. Pictures of different sizes, or too dark to
+    judge, are ``unknown``.
+    """
+    if reference.shape != current.shape:
+        return {"verdict": "unknown", "reason": "the pictures are different sizes", "changed": None, "cells": []}
+    height, width = current.shape[:2]
+    current, shake, problem = steady(reference, current)
+    if problem:
+        return {"verdict": "unknown", "reason": problem, "changed": None, "cells": []}
+    cells = []
+    judged = 0
+    changed = 0
+    for row in range(GRID_ROWS):
+        for column in range(GRID_COLUMNS):
+            x0, x1 = width * column // GRID_COLUMNS, width * (column + 1) // GRID_COLUMNS
+            y0, y1 = height * row // GRID_ROWS, height * (row + 1) // GRID_ROWS
+            mask = np.zeros((height, width), np.uint8)
+            mask[y0:y1, x0:x1] = 255
+            comparison = compare_region(reference, current, mask)
+            if comparison.change is None:
+                continue
+            judged += 1
+            if comparison.change >= DIFFERENT_ABOVE:
+                changed += 1
+                cells.append({"row": row, "column": column, "change": round(comparison.change, 3),
+                              "box": [x0, y0, x1, y1]})
+    if judged < GRID_ROWS * GRID_COLUMNS // 2:
+        return {"verdict": "unknown", "reason": "too much of the picture is too dark or washed out to compare",
+                "changed": None, "cells": []}
+    verdict = ("different" if changed >= PICTURE_DIFFERENT_CELLS else "same" if changed <= PICTURE_SAME_CELLS
+               else "unclear")
+    return {"verdict": verdict, "reason": "", "changed": round(changed / judged, 4), "changed_cells": changed,
+            "cells": cells, "grid": [GRID_COLUMNS, GRID_ROWS], "width": width, "height": height,
+            "shake_px": [round(shake[0], 2), round(shake[1], 2)] if shake else None}
 
 
 def combine_findings(per_camera: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
