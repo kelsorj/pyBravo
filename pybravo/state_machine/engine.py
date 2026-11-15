@@ -99,6 +99,35 @@ class StateMachineEngine:
         self._on_error: Callable[[TaskError], None] | None = None
         self._on_step_complete: Callable[[str, str], None] | None = None
         self._on_task_complete: Callable[[StateMachineTask], None] | None = None
+        self._observers: list[Any] = []
+
+    def add_observer(self, observer: Any) -> None:
+        """Let ``observer`` watch steps without being able to affect them.
+
+        An observer may define any of ``step_started(task, step_name)``,
+        ``step_finished(task, step_name)``, ``step_failed(task, error)`` and
+        ``error_action_chosen(task, step_name, action)``. They are called on
+        the engine's own thread and must return at once. Observers are
+        separate from the handlers above, which are part of control flow:
+        nothing an observer does, including raising, changes what the engine
+        does next.
+        """
+        if observer not in self._observers:
+            self._observers.append(observer)
+
+    def remove_observer(self, observer: Any) -> None:
+        if observer in self._observers:
+            self._observers.remove(observer)
+
+    def _notify(self, method: str, *args: Any) -> None:
+        for observer in tuple(self._observers):
+            handler = getattr(observer, method, None)
+            if handler is None:
+                continue
+            try:
+                handler(*args)
+            except Exception:
+                logger.exception("Engine observer failed in %s; ignored", method)
 
     def set_error_handler(self, handler: Callable[[TaskError], None]) -> None:
         self._on_error = handler
@@ -118,8 +147,10 @@ class StateMachineEngine:
             while task._current_step_index < len(steps):
                 step_name, step_fn = steps[task._current_step_index]
                 task._current_step_name = step_name
+                self._notify("step_started", task, step_name)
                 try:
                     await step_fn()
+                    self._notify("step_finished", task, step_name)
                     if self._on_step_complete:
                         self._on_step_complete(task.name, step_name)
                     task._current_step_index += 1
@@ -134,6 +165,7 @@ class StateMachineEngine:
                         "Task '%s' step '%s' failed: %s",
                         task.name, step_name, exc,
                     )
+                    self._notify("step_failed", task, task.error)
 
                     if self._on_error:
                         self._on_error(task.error)
@@ -164,6 +196,7 @@ class StateMachineEngine:
                         }
 
                     action = await self._wait_for_error_action()
+                    self._notify("error_action_chosen", task, step_name, action)
                     try:
                         task.on_error_action(action)
                     except Exception as hook_exc:
