@@ -69,7 +69,7 @@ from pybravo.transport.adapters import remember_adapter
 from pybravo.types import Axis, HeadType, SpeedLevel, safe_home_order
 from pybravo.vision_client import VisionServiceClient, VisionServiceError
 from pybravo.web import vision_routes, vision_scene
-from pybravo.web.camera_checks import CameraCheckRunner, deck_check_request, deck_policy
+from pybravo.web.camera_checks import CameraCheckRunner, deck_check_request, deck_observation, deck_policy
 from pybravo.web.middleware import RequestLoggingMiddleware
 from pybravo.web.video_server import VideoServer
 from pybravo.web.vision_relay import open_http_stream
@@ -753,6 +753,7 @@ app.include_router(vision_routes.build_camera_router(
     video_port=lambda: _video_server.port,
     scene=lambda: vision_scene.expected_scene(get_bravo()),
     deck_request=lambda: deck_check_request(get_bravo()),
+    observe=deck_observation,
 ))
 # Recorded runs live outside the repository. The store is made on first use so
 # PYBRAVO_RUNS_DIR is read when a run starts, not when this module is imported.

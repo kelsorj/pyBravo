@@ -543,3 +543,63 @@ async def test_stopping_at_a_step_check_ends_the_run_before_the_next_step():
 async def test_step_checks_are_never_consulted_in_a_preview():
     checks, events = await _run_steps(preview_animation=True)
     assert checks.calls == [] and events[-1]["type"] == "workflow:complete"
+
+
+# -- the cameras' view of the deck, for a planner -----------------------------------------
+
+
+def test_an_observation_says_per_position_what_the_model_holds_and_what_the_cameras_saw():
+    result = {"checked_at": 1234.5, "findings": [
+        {**finding(2, "ok", "occupied", expected="occupied"), "confidence": 0.9},
+        {**finding(5, "mismatch", "occupied"), "confidence": 0.8},
+        finding(9, "unknown", reason="hidden behind position 6"),
+        {**finding(1, "ok"), "confidence": 0.7},
+    ], "cameras": [{"camera": "top", "usable": True, "reason": ""},
+                   {"camera": "side", "usable": False, "reason": "its position has not been solved"}]}
+    observation = camera_checks.deck_observation(result)
+    assert observation["source"] == "camera" and observation["observed_at"] == 1234.5
+    assert [position["location"] for position in observation["positions"]] == [1, 2, 5, 9]
+    by_location = {position["location"]: position for position in observation["positions"]}
+    assert by_location[2] == {"location": 2, "deck_model": "occupied", "deck_model_labware": "Plate",
+                              "camera": "occupied", "agrees": True, "confidence": 0.9, "reason": ""}
+    assert by_location[5]["agrees"] is False and by_location[5]["camera"] == "occupied"
+    # Not seen is not empty: the planner is told it does not know.
+    assert by_location[9]["agrees"] is None and by_location[9]["camera"] == "unknown"
+    assert by_location[9]["confidence"] == 0.0 and "hidden" in by_location[9]["reason"]
+    assert observation["summary"] == {"agree": 2, "disagree": 1, "unknown": 1}
+    assert observation["any_camera_took_part"] is True
+    assert observation["cameras"][1] == {"camera": "side", "took_part": False,
+                                         "reason": "its position has not been solved"}
+    assert any("never what is in it" in caveat for caveat in observation["caveats"])
+    assert any("approves nothing" in caveat for caveat in observation["caveats"])
+
+
+def test_an_observation_with_no_camera_is_all_unknown_and_says_so():
+    result = {"findings": [finding(n, "unknown", reason="no camera is set up") for n in (1, 2, 3)], "cameras": []}
+    observation = camera_checks.deck_observation(result)
+    assert observation["any_camera_took_part"] is False
+    assert observation["summary"] == {"agree": 0, "disagree": 0, "unknown": 3}
+    assert {position["camera"] for position in observation["positions"]} == {"unknown"}
+
+
+def test_the_planning_agent_can_ask_what_the_cameras_see_and_nothing_more():
+    from pybravo.workflow.protocols.mcp_agent import dispatch
+
+    listed = dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    tool = next(item for item in listed if item["name"] == "bravo_observe_deck")
+    assert tool["annotations"]["readOnlyHint"] is True and tool["annotations"]["destructiveHint"] is False
+    assert "never which labware" in tool["description"] and "approves nothing" in tool["description"]
+
+    calls = []
+
+    def fetch(path, payload):
+        calls.append((path, payload))
+        return {"source": "camera", "positions": []}
+
+    answer = dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                       "params": {"name": "bravo_observe_deck", "arguments": {}}}, fetch)
+    assert calls == [("/api/vision/observation", None)]                 # a read, with nothing sent
+    assert "camera" in answer["result"]["content"][0]["text"]
+    refused = dispatch({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                        "params": {"name": "bravo_observe_deck", "arguments": {"location": 5}}}, fetch)
+    assert "error" in refused and len(calls) == 1

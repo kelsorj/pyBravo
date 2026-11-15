@@ -65,14 +65,16 @@ class CameraDiscoverRequest(BaseModel):
 def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[[], VisionServiceClient],
                         video_port: Callable[[], int | None] = lambda: None,
                         scene: Callable[[], dict[str, Any]] | None = None,
-                        deck_request: Callable[[], dict[str, Any]] | None = None) -> APIRouter:
+                        deck_request: Callable[[], dict[str, Any]] | None = None,
+                        observe: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> APIRouter:
     """Routes under ``/api/vision/cameras`` and ``/ws/vision``.
 
     ``require_enabled`` raises 404 when the active profile has vision off;
     ``client`` returns a client for the configured vision service;
     ``video_port`` returns the port of the separate video server, if one runs;
     ``scene`` returns what the software believes is on the deck;
-    ``deck_request`` returns what a deck check asks the vision service.
+    ``deck_request`` returns what a deck check asks the vision service;
+    ``observe`` turns a deck check's result into an observation for a planner.
     """
     router = APIRouter()
     meta = {"tags": ["Vision"]}
@@ -198,6 +200,18 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
         if deck_request is None:
             raise HTTPException(status_code=503, detail="No deck model is available")
         return await _json("/checks/deck", method="POST", payload=deck_request(), timeout=20.0)
+
+    @router.get("/api/vision/observation", summary="What the cameras see on the deck, beside the deck model", **meta)
+    async def deck_observation_now() -> dict:
+        """Per deck position: what the deck model holds, whether the cameras see it occupied, and whether
+        the two agree. Made for a planner preparing a run, to save asking a person what a camera can
+        already see. It reads cameras and changes nothing. A position no camera could see is ``unknown``,
+        not empty, and the cameras never say what labware is in a position."""
+        require_enabled()
+        if deck_request is None or observe is None:
+            raise HTTPException(status_code=503, detail="No deck model is available")
+        result = await _json("/checks/deck", method="POST", payload=deck_request(), timeout=20.0)
+        return observe(result)
 
     @router.get("/api/vision/cameras/{camera_id}/frame", summary="Get a buffered camera frame", **meta)
     async def camera_frame(camera_id: str, at: float | None = None, wait_ms: int = 0,

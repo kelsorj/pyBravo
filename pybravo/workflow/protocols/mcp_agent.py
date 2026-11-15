@@ -58,6 +58,7 @@ class Proposal(Arguments):
 _SPECS = [
     ("bravo_get_task_catalog", Empty, True, "Discover typed Bravo tasks, planning skills, and the plan JSON schema."),
     ("bravo_inspect_runtime", Empty, True, "Read software runtime state. Deck records and modeled liquid quantities are not independent physical observations."),
+    ("bravo_observe_deck", Empty, True, "Ask the cameras whether each deck position looks occupied, beside what the deck model holds. An independent observation, with limits: it sees occupied or empty, never which labware, and a position it could not see is 'unknown', not empty. Use it to avoid asking a person what a camera can already see; it approves nothing."),
     ("bravo_create_protocol", Text, False, "Save source text as an unapproved protocol session; returns paragraph IDs for citing a typed plan."),
     ("bravo_get_protocol", Session, True, "Inspect a session's revision, source passages, plan, validation, simulation evidence and recorded runs."),
     ("bravo_propose_plan", Plan, False, "Stage a typed task chain against a saved revision; returns deterministic validation feedback. Leave decisions empty."),
@@ -109,6 +110,8 @@ def dispatch(message: dict[str, Any], fetch: Callable = discovery._fetch) -> dic
         path = "/api/protocols/agent-tasks"
     elif name == "bravo_inspect_runtime":
         path = "/api/state"
+    elif name == "bravo_observe_deck":
+        path = "/api/vision/observation"
     elif name == "bravo_create_protocol":
         path, payload = "/api/protocols/from-text", args
     elif name == "bravo_get_protocol":

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from pybravo.runs.compare import compare_runs
+from pybravo.runs.dataset import run_dataset
 from pybravo.runs.store import RunStore
 
 _MEDIA_TYPES = {".jpg": "image/jpeg", ".json": "application/json", ".jsonl": "application/x-ndjson"}
@@ -36,6 +37,16 @@ def build_runs_router(store: Callable[[], RunStore],
             raise _missing(run_id) from None
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @router.get("/api/runs/{run_id}/dataset", summary="A run's pictures with what the software believed", **meta)
+    async def run_dataset_manifest(run_id: str) -> dict[str, Any]:
+        """Every stored picture of the run with its labels: the step, whether tips were believed on the
+        head, what a camera check expected and found, and what the operator chose. The labels are
+        beliefs, not verified facts. ``scripts/export_run_dataset.py`` copies the pictures out with them."""
+        try:
+            return await asyncio.to_thread(run_dataset, store(), run_id)
+        except KeyError:
+            raise _missing(run_id) from None
 
     @router.get("/api/runs/{run_id}/compare", summary="Compare a run with a reference run, picture by picture", **meta)
     async def compare_run(run_id: str, reference: str | None = None) -> dict[str, Any]:

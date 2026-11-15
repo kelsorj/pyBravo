@@ -508,6 +508,16 @@ comparing; a camera that has been knocked is reported as moved, and its
 pictures are not compared. A workflow has one reference for runs on the
 instrument and one for simulated runs.
 
+**Getting the pictures out with their labels.** Every picture is stored beside
+a log that says which step was running, whether tips were believed to be on the
+head, what a camera check expected and found, and what the operator chose.
+`scripts/export_run_dataset.py --out <folder> --all` copies the pictures out
+with a `labels.jsonl` holding one line per picture. That is a labelled set
+nobody had to label, for tuning the camera checks on your own deck or training
+a detector. The labels are what the software believed, not verified facts; the
+pictures where an operator overrode a check or a step failed are the ones worth
+looking at first.
+
 **How long it is kept.** The oldest finished runs are removed once the folder
 passes 20 GB or a run is older than 30 days. Both limits can be changed or
 turned off; see [configuration](configuration.md). A run can also be deleted

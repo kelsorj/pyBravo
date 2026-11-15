@@ -865,6 +865,7 @@ running or the camera has no frame.
 | DELETE `/api/vision/cameras/{id}/baseline` | Remove it |
 | GET `/api/vision/cameras/{id}/baseline/image` | The picture itself |
 | POST `/api/vision/checks/deck` | Compare the deck in view with the deck model now, and return findings |
+| GET `/api/vision/observation` | The same check as a plain observation for a planner: per position, `deck_model`, `camera` (`occupied`, `empty` or `unknown`) and `agrees` (`true`, `false`, or `null` when no camera could tell), with `caveats`. Reads cameras and changes nothing |
 
 **The deck check.** Each finding is `{check: "deck_occupancy", target, location, expected, observed,
 verdict, confidence, reason, camera, cameras, region_px, change}`. `verdict` is `ok`, `mismatch` or
@@ -945,6 +946,7 @@ it is for.
 | GET `/api/runs/{run_id}/events` | The run's events in order. `after=<run_seq>` skips up to a sequence number, `types=a,b` keeps only those types, `limit` caps the count |
 | GET `/api/runs/{run_id}/files/{name}` | A stored file: a picture (`frames/...jpg`) or a clip's index (`clips/.../index.json`) |
 | DELETE `/api/runs/{run_id}` | Removes the run and its pictures. Cannot be undone. `409` for a run still going |
+| GET `/api/runs/{run_id}/dataset` | Every stored picture of the run with its labels: the step and phase, whether tips were believed on the head, a check's findings and decision, and the operator's choice at a failure or a held check. Labels are beliefs, not verified facts |
 | PUT `/api/runs/{run_id}/reference` | `{"reference": true}` makes a completed run the reference for its workflow and mode, replacing any other; `false` stops it being one. `409` for a run that did not complete |
 | GET `/api/runs/{run_id}/compare` | Each step picture against the picture taken at the same point of the reference run (`reference=<run id>` to name one). Returns `pictures`, each with `verdict` (`same`, `different`, `unclear`, `unknown`), `file`, `reference_file` and the `cells` that changed, plus a `summary`. `404` when the workflow has no reference |
 

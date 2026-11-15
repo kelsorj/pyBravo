@@ -165,6 +165,44 @@ def hold_message(policy: str, findings: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+OBSERVATION_CAVEATS = [
+    "The cameras see whether a deck position is occupied, never what is in it.",
+    "A position marked unknown was not seen. It is not known to be empty.",
+    "This is an aid to preparing a run. It does not replace looking at the deck, and it approves nothing.",
+]
+
+
+def deck_observation(result: dict[str, Any]) -> dict[str, Any]:
+    """A deck check's result as a plain observation: per position, what the model says and what the cameras saw.
+
+    For a planner deciding what still has to be asked of a person. ``agrees``
+    is true or false when a camera could tell, and null when none could.
+    """
+    positions = []
+    summary = {"agree": 0, "disagree": 0, "unknown": 0}
+    for finding in result.get("findings") or []:
+        seen = finding.get("verdict") in ("ok", "mismatch")
+        agrees = (finding.get("verdict") == "ok") if seen else None
+        summary["agree" if agrees else "disagree" if agrees is False else "unknown"] += 1
+        positions.append({
+            "location": finding.get("location"),
+            "deck_model": finding.get("expected"),
+            "deck_model_labware": finding.get("expected_label") or None,
+            "camera": finding.get("observed") if seen else "unknown",
+            "agrees": agrees,
+            "confidence": finding.get("confidence") if seen else 0.0,
+            "reason": finding.get("reason") or "",
+        })
+    cameras = [{"camera": camera.get("camera"), "took_part": bool(camera.get("usable")),
+                "reason": camera.get("reason") or ""} for camera in result.get("cameras") or []]
+    return {
+        "source": "camera", "observed_at": result.get("checked_at"),
+        "any_camera_took_part": any(camera["took_part"] for camera in cameras),
+        "positions": sorted(positions, key=lambda item: item["location"] or 0),
+        "summary": summary, "cameras": cameras, "caveats": list(OBSERVATION_CAVEATS),
+    }
+
+
 def _unknown(check: str, target: str, expected: str, reason: str, **extra: Any) -> dict[str, Any]:
     return {"check": check, "target": target, "camera": None, "cameras": [], "expected": expected,
             "expected_label": "", "observed": "unknown", "verdict": "unknown", "confidence": 0.0, "change": None,

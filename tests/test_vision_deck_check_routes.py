@@ -243,3 +243,30 @@ async def test_a_camera_knocked_since_its_empty_deck_picture_takes_no_part(hub):
     source.show(render.render(ABOVE, scene(), shift=(2.5, -1.5), noise=3.0))
     result = await hub_api.check_deck({"locations": ask()})
     assert {finding["verdict"] for finding in result["findings"]} == {"ok"}
+
+
+async def test_the_observation_route_gives_a_planner_the_cameras_view_beside_the_model(hub):
+    from pybravo.web import camera_checks, vision_routes
+
+    router = vision_routes.build_camera_router(
+        require_enabled=lambda: None, client=ServiceClient,
+        deck_request=lambda: {"locations": ask(expected_occupied=(9,)), "exclude_boxes": []},
+        observe=camera_checks.deck_observation)
+    observe = next(route.endpoint for route in router.routes if route.path == "/api/vision/observation")
+
+    # Before anything is set up: every position unknown, and the reason is given.
+    hub.get("top").show(render.render(ABOVE, scene()))
+    blind = await observe()
+    assert blind["any_camera_took_part"] is False and blind["summary"]["unknown"] == 9
+    assert blind["cameras"][0]["reason"] == "its position has not been solved"
+
+    calibrate()
+    hub.get("top").show(render.render(ABOVE, scene((2,))))
+    await hub_api.camera_baseline_capture("top")                       # (a deck with a plate at 2 as "empty")
+    hub.get("top").show(render.render(ABOVE, scene((2,)), noise=3.0))
+    seen = await observe()
+    assert seen["any_camera_took_part"] is True
+    by_location = {position["location"]: position for position in seen["positions"]}
+    assert by_location[9]["deck_model"] == "occupied" and by_location[9]["camera"] == "empty"
+    assert by_location[9]["agrees"] is False and by_location[1]["agrees"] is True
+    assert seen["caveats"]

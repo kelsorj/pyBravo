@@ -161,6 +161,7 @@ The planning entry point adds these tools to its discovery tools:
 | --- | --- |
 | `bravo_get_task_catalog` | Read tasks, skills and plan schema |
 | `bravo_inspect_runtime` | Read the existing software runtime state |
+| `bravo_observe_deck` | Ask the cameras whether each deck position looks occupied, beside what the deck model holds. An independent observation with limits: occupied or empty, never which labware, and `unknown` for a position no camera could see. It approves nothing |
 | `bravo_create_protocol` | Save source text; return source paragraph IDs |
 | `bravo_get_protocol` | Inspect source, revision, plan, checks and run records |
 | `bravo_propose_plan` | Stage an agent-composed typed task chain and return validation feedback |
