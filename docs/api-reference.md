@@ -85,6 +85,7 @@ the enclosure is safe, and nobody's hands are inside the working envelope.
 - [Head & Tips](#head--tips)
 - [State & Diagnostics](#state--diagnostics)
 - [Vision](#vision)
+- [Runs](#runs)
 - [Labware](#labware)
 - [Liquid Classes & Pipette Techniques](#liquid-classes--pipette-techniques)
 - [Deck](#deck)
@@ -881,6 +882,42 @@ over https uses `/ws/vision/{id}` instead.
 
 ---
 
+## Runs
+
+Every workflow run started through `/api/workflows/{id}/simulate` or `/execute` is recorded in a
+folder of its own. See [workflows](workflows.md#the-record-of-a-run) for what is recorded and what
+it is for.
+
+| Route | What it does |
+|---|---|
+| GET `/api/runs` | Runs, newest first. `limit` (default 50). Also returns `root`, the folder they are kept in |
+| GET `/api/runs/{run_id}` | One run's record: `id`, `mode`, `workflow_id`, `workflow_name`, `profile`, `controller_type`, `started_at`, `ended_at`, `status`, `events` (a count) and `evidence` (counts of `snapshots`, `clips` and `missed`) |
+| GET `/api/runs/{run_id}/events` | The run's events in order. `after=<run_seq>` skips up to a sequence number, `types=a,b` keeps only those types, `limit` caps the count |
+| GET `/api/runs/{run_id}/files/{name}` | A stored file: a picture (`frames/...jpg`) or a clip's index (`clips/.../index.json`) |
+| DELETE `/api/runs/{run_id}` | Removes the run and its pictures. Cannot be undone. `409` for a run still going |
+
+`status` is `running`, `completed`, `aborted`, `error`, or `interrupted` when the server stopped
+before the run did. Unknown runs and files are `404`; a file name that could reach outside the run's
+folder is `400`.
+
+Each recorded event is the event sent on `/ws/state` plus three fields: `run_id`, `run_seq` (1, 2,
+3, ... within the run) and `run_time` (host clock, seconds). The record also holds events that are
+not sent to pages: `engine:step_start`, `engine:step_end`, `engine:step_error` (`task`, `step`,
+`error`) and `engine:error_action` (`action`: `retry`, `ignore` or `abort`).
+
+Pictures are announced by events of their own, which are sent to pages as well:
+
+| Event | Fields |
+|---|---|
+| `workflow:evidence`, `kind: "snapshot"` | `phase` (`start`, `end` or `incident`), `camera`, `node_id`, `task_name`, `for_seq` (the event it pictures), `file`, `captured_at`, `offset_ms` (how far the frame is from that event) |
+| `workflow:evidence`, `kind: "clip"` | `camera`, `for_seq`, `file` (the clip's index), `frames`, `incident_at`, `start`, `end` |
+| `workflow:evidence_gap` | `camera` (`*` when no camera could be reached), `reason`. Sent once per outage |
+| `workflow:evidence_resumed` | `camera` |
+
+A clip's index lists its frames as `{file, captured_at, seq}`, oldest first.
+
+---
+
 ## Labware
 
 ### GET `/api/labware`
@@ -1407,7 +1444,8 @@ state is applied so subset geometry matches the main UI. **No hardware motion.**
 Execution is asynchronous: the endpoint returns as soon as the run starts, and progress arrives as
 `workflow:*` events on `/ws/state`.
 
-Response: `{"status": "started", "workflow_id": "<id>", "mode": "simulate"}`
+Response: `{"status": "started", "workflow_id": "<id>", "mode": "simulate", "run_id": "<run id>"}`.
+`run_id` names the [record of the run](#runs) and is absent if the run could not be recorded.
 
 Errors: `404` unknown workflow; `409` while another designer workflow is starting, running or stopping;
 `400` with a structured detail when pre-flight validation finds
@@ -1780,6 +1818,7 @@ These routes serve the browser UI. All are `GET` and return `text/html`. Except 
 | `/protocol-assistant` | `frontend/protocol_assistant.html`; included in OpenAPI |
 | `/drafter-dashboard` | `frontend/drafter_dashboard.html` |
 | `/vision-calibration` | `frontend/vision_calibration.html` |
+| `/runs` | `frontend/runs.html`, served with `no-store` cache headers |
 | `/` | `index.html` from the configured static directory — registered only when `run_server(static_dir=…)` is given |
 
 The existing file-backed page handlers return `404` when the source file is missing;

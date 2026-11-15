@@ -4271,6 +4271,17 @@ async def workflow_import(file: UploadFile = File(...)):
     return {"workflow": workflow}
 
 
+@app.get("/runs", response_class=HTMLResponse, include_in_schema=False)
+async def runs_page():
+    source_path = Path(__file__).resolve().parents[2] / "frontend" / "runs.html"
+    if not source_path.exists():
+        raise HTTPException(status_code=404, detail="Runs page not found")
+    return HTMLResponse(
+        _version_static_assets(source_path.read_text(encoding="utf-8"), source_path.parent),
+        headers=NO_CACHE_HEADERS,
+    )
+
+
 @app.get("/vision-calibration", response_class=HTMLResponse, include_in_schema=False)
 async def vision_calibration_page():
     source_path = Path(__file__).resolve().parents[2] / "frontend" / "vision_calibration.html"

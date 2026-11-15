@@ -372,6 +372,48 @@ see [safety](safety.md).
 An unhandled error ends the run with an error event and leaves the status light
 signalling that attention is needed.
 
+## The record of a run
+
+Every run started from the Designer, simulated or on the instrument, is
+recorded. Nothing needs switching on.
+
+**What is kept.** A folder per run under `~/.pybravo/runs` (see
+`PYBRAVO_RUNS_DIR` in [configuration](configuration.md)), holding:
+
+- the run's events in order, each numbered and timed, including every task
+  step, every failure and which of Retry, Ignore or Abort the operator chose;
+- with vision on and a camera running, a picture from each camera when each
+  step starts and when it ends;
+- a clip from each camera covering the 20 seconds before and 10 seconds after
+  anything that goes wrong, plus a picture at that moment.
+
+**Where to see it.** While a run is going, the Designer shows the pictures in a
+strip under the scrubber, and the picture taken at a failure appears in the
+Retry / Ignore / Abort prompt so the choice is made with the scene in view.
+Afterwards, the **Runs** page (`/runs`, linked from the control panel header)
+lists every run and shows it step by step with its pictures and clips. Click a
+picture to enlarge it.
+
+**What it is not.** The record is evidence. It is not a check, and it cannot
+hold, delay or stop a run:
+
+- A run that cannot be recorded (a full disk, say) still runs.
+- If a camera or the vision service cannot be reached, the run carries on and
+  the record notes the gap once.
+- A picture is the camera frame nearest the moment, not the moment itself. At
+  ordinary frame rates it can be up to a few hundred milliseconds away. Each
+  picture records how far.
+- A real camera is never recorded for a simulated run. Simulated runs are only
+  pictured by a test-pattern camera, which exists to try the feature out.
+- Operations run by hand from the control panel, outside a workflow, are not
+  recorded.
+
+**How long it is kept.** The oldest finished runs are removed once the folder
+passes 20 GB or a run is older than 30 days. Both limits can be changed or
+turned off; see [configuration](configuration.md). A run can also be deleted
+from the Runs page. Run folders contain pictures of the instrument and the room
+around it, and are kept outside the repository for that reason.
+
 ---
 
 ## Import and export

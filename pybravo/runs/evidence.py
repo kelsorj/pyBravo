@@ -166,7 +166,11 @@ class EvidenceCollector:
         if kind == "workflow:node_start":
             self._node_tasks[event.get("node_id")] = str(event.get("task_name") or "")
         if kind in SNAPSHOT_EVENTS:
-            self._snapshot(event, moment, SNAPSHOT_EVENTS[kind])
+            # The last node of a run is one moment: its start picture is the
+            # state the run ended in, and a second one would add nothing.
+            ends_run = self._node_tasks.get(event.get("node_id")) == "flow/End"
+            if not (ends_run and kind == "workflow:node_complete"):
+                self._snapshot(event, moment, SNAPSHOT_EVENTS[kind])
             return
         # Something went wrong: a picture now, and a clip around it.
         self._snapshot(event, moment, "incident")

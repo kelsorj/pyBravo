@@ -117,6 +117,12 @@ that can break a machine.
 - **The deck model is software state.** Nothing physically senses whether a
   plate is where the software believes it is, unless you have the optional
   camera-based deck verification configured.
+- **Run pictures are a record, not a safeguard.** Cameras picture each step of a
+  run and keep a clip around a failure. Nothing looks at those pictures while
+  the run is going: they do not detect a problem, hold a step or stop motion.
+  They help you understand afterwards what happened, and help you choose at a
+  Retry / Ignore / Abort prompt. The picture in a prompt was taken when the step
+  failed; it is not live, so look at the instrument before you choose.
 
 ## Emergency stop
 

@@ -21,6 +21,7 @@ from pybravo.deck.labware import (
 from pybravo.head_mode import TipSelection, normalize_head_mode, plate_selection
 from pybravo.protocol.commands import CommandID
 from pybravo.protocol.errors import BravoError, ErrorType
+from pybravo.runs.store import RUN_ID
 from pybravo.types import Axis, HeadType
 from pybravo.web import server
 from pybravo.workflow.executor import WorkflowExecutor
@@ -182,6 +183,8 @@ async def test_simulate_designer_workflow_passes_runtime_snapshot_into_executor(
 
         response = await server.simulate_designer_workflow("wf-1")
 
+        # The run is recorded, so the response also names its run.
+        assert RUN_ID.fullmatch(response.pop("run_id"))
         assert response == {"status": "started", "workflow_id": "wf-1", "mode": "simulate", "physical_engine": "SuperDex"}
         assert captured["options"] == {"strict_validation": True, "physical_simulation": True}
         assert captured["preview_animation"] is False

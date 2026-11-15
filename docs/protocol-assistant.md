@@ -299,6 +299,12 @@ identifier. Records live under `~/.pybravo/protocols` unless
 `PYBRAVO_PROTOCOL_STORE` selects another directory. Back up this directory
 together with the ordinary workflow directory.
 
+A released run is also recorded like any other workflow run, with the cameras'
+pictures of each step where vision is on: see
+[the record of a run](workflows.md#the-record-of-a-run). That record is kept
+separately, under `~/.pybravo/runs`, and the session's own execution record is
+unchanged by it.
+
 These are local provenance records, not authenticated electronic signatures.
 The surrounding pyBravo service has the same access assumptions as its existing
 control API. Restrict access to the laboratory's trusted control network.

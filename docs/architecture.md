@@ -137,6 +137,15 @@ layer testable with a mock transport and no hardware.
   video relayed through that loop stutters. Keeping the two apart works in both
   directions: the instrument cannot hold up a frame, and video cannot hold up
   the instrument.
+- **`pybravo/runs/`** — the record of each workflow run. `store.py` owns the run
+  folders (outside the repository), `recorder.py` numbers and times every event
+  and writes it from a thread of its own, `evidence.py` asks the vision service
+  for a picture at each step and a clip around each failure, and `session.py`
+  ties them to one run. The task engine tells the recorder about steps through
+  passive observers (`StateMachineEngine.add_observer`), which are kept apart
+  from the engine's handlers: a handler is control flow, an observer cannot
+  change what the engine does. Everything here is evidence only. It runs off the
+  instrument's thread and cannot delay, hold or stop a run.
 - **`pybravo/accessories/`** — barcode reader and orbital shaker drivers, with a
   manager handling their lifecycle.
 - **`pybravo/model/`** — the URDF robot model and meshes that the browser renders

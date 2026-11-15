@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pyBravo Runs</title>
+  <style>
+    :root {
+      --bg: #11111b;
+      --panel: #1a1b2b;
+      --panel-2: #202238;
+      --border: #31354f;
+      --text: #e7e9f4;
+      --dim: #9aa2c8;
+      --accent: #646cff;
+      --good: #52d273;
+      --warn: #f0c35b;
+      --bad: #f27a7a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Segoe UI, Arial, sans-serif; background: var(--bg); color: var(--text); }
+    .page { max-width: 1680px; margin: 0 auto; padding: 24px; }
+    h1 { margin: 0 0 6px; font-size: 28px; }
+    p { color: var(--dim); }
+    .lead { margin: 0 0 18px; font-size: 14px; }
+    .grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; min-width: 0; }
+    .card h2 { margin: 0 0 10px; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); }
+    button {
+      font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 12px; cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.danger:hover { border-color: var(--bad); color: var(--bad); }
+    .run-list { display: grid; gap: 6px; max-height: 78vh; overflow-y: auto; }
+    .run-item {
+      text-align: left; width: 100%; display: grid; gap: 3px; padding: 9px 11px; border-radius: 9px;
+      background: var(--panel-2); border: 1px solid transparent;
+    }
+    .run-item[aria-current="true"] { border-color: var(--accent); }
+    .run-item .name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .run-item .when, .run-item .what { font-size: 12px; color: var(--dim); }
+    .chip { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--dim); }
+    .chip.ok { color: var(--good); border-color: var(--good); }
+    .chip.failed, .chip.error, .chip.aborted { color: var(--bad); border-color: var(--bad); }
+    .chip.running, .chip.interrupted { color: var(--warn); border-color: var(--warn); }
+    .run-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+    .run-head h2 { font-size: 20px; letter-spacing: 0; text-transform: none; color: var(--text); margin: 0 0 4px; }
+    .run-head .sub { font-size: 13px; color: var(--dim); }
+    .notice { margin-top: 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 13px; }
+    .notice.bad { border-color: var(--bad); color: var(--bad); white-space: pre-wrap; }
+    .steps { display: grid; gap: 10px; margin-top: 14px; }
+    .step { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; min-width: 0; }
+    .step.failed { border-color: var(--bad); }
+    .step-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+    .step-head .number { color: var(--dim); font-size: 12px; min-width: 22px; }
+    .step-head .title { font-size: 15px; font-weight: 600; }
+    .step-head .time { color: var(--dim); font-size: 12px; margin-left: auto; }
+    .pictures { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+    .pictures figure { margin: 0; display: grid; gap: 4px; }
+    .pictures figcaption { font-size: 11px; color: var(--dim); }
+    .incident { margin-top: 10px; padding: 10px; border-radius: 8px; border: 1px solid var(--bad); }
+    .incident .what { font-size: 13px; white-space: pre-wrap; }
+    .incident .choice { font-size: 12px; color: var(--dim); margin-top: 4px; }
+    .clip { margin-top: 10px; max-width: 640px; }
+    .clip .caption { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+    .empty { color: var(--dim); font-size: 14px; padding: 18px 4px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } .run-list { max-height: 30vh; } }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Runs</h1>
+    <p class="lead">
+      Every workflow run is recorded: its steps in order, a picture from each camera when a step starts and ends,
+      and a clip around anything that went wrong. Pictures are evidence of what happened; they are not a check
+      and do not stop a run.
+    </p>
+    <div class="grid">
+      <div class="card">
+        <h2>Recorded runs</h2>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <button id="btn-refresh" type="button">Refresh</button>
+        </div>
+        <div id="run-list" class="run-list"></div>
+        <p id="runs-root" style="font-size:11px; margin:12px 0 0; word-break:break-all;"></p>
+      </div>
+      <div class="card" id="run-view">
+        <div class="empty">Choose a run on the left.</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      VIEW_EVENT_TYPES, createClipPlayer, describeRun, formatClock, phaseLabel, pictureLabel, pictureTile,
+      stepsFromEvents, taskLabel,
+    } from '/static/src/run-evidence.js?v=dev';
+
+    const API_BASE = window.location.origin;
+    const listEl = document.getElementById('run-list');
+    const viewEl = document.getElementById('run-view');
+    let selected = null;
+    let refreshTimer = null;
+
+    function make(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function when(seconds) {
+      return seconds ? new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    }
+
+    async function getJson(path) {
+      const response = await fetch(API_BASE + path, { cache: 'no-store' });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
+      return response.json();
+    }
+
+    async function refreshList() {
+      let data;
+      try {
+        data = await getJson('/api/runs?limit=200');
+      } catch (error) {
+        listEl.replaceChildren(make('div', 'empty', `Could not load runs: ${error.message}`));
+        return;
+      }
+      document.getElementById('runs-root').textContent = `Kept in ${data.root}`;
+      if (!data.runs.length) {
+        listEl.replaceChildren(make('div', 'empty', 'No runs yet. Simulate or run a workflow in the Designer.'));
+        return;
+      }
+      listEl.replaceChildren(...data.runs.map((run) => {
+        const item = make('button', 'run-item');
+        item.type = 'button';
+        item.setAttribute('aria-current', String(run.id === selected));
+        item.append(
+          make('span', 'name', run.workflow_name || run.workflow_id || run.id),
+          make('span', 'when', when(run.started_at)),
+          make('span', 'what', describeRun(run)),
+        );
+        item.addEventListener('click', () => { window.location.hash = run.id; });
+        return item;
+      }));
+    }
+
+    function renderStep(step, number, runId) {
+      const card = make('div', `step ${step.status === 'failed' ? 'failed' : ''}`);
+      const head = make('div', 'step-head');
+      head.append(make('span', 'number', String(number)), make('span', 'title', taskLabel(step.taskName)));
+      head.append(make('span', `chip ${step.status}`, step.status === 'ok' ? 'Done' : step.status === 'failed' ? 'Failed' : 'Running'));
+      if (step.startTime && step.endTime) head.append(make('span', 'time', `${(step.endTime - step.startTime).toFixed(1)} s`));
+      card.append(head);
+      if (step.error) card.append(make('div', 'notice bad', step.error));
+      for (const warning of step.warnings) card.append(make('div', 'notice', warning));
+
+      if (step.pictures.length) {
+        const row = make('div', 'pictures');
+        for (const picture of step.pictures) {
+          const figure = make('figure');
+          const label = pictureLabel(step.taskName, picture.phase);
+          const caption = step.taskName === 'flow/End' ? picture.camera : `${phaseLabel(picture.phase)} · ${picture.camera}`;
+          figure.append(pictureTile({ apiBase: API_BASE, runId, picture, label, height: 132 }),
+                        make('figcaption', '', caption));
+          row.append(figure);
+        }
+        card.append(row);
+      }
+      for (const incident of step.incidents) {
+        const box = make('div', 'incident');
+        box.append(make('div', 'what', `${incident.task || 'Task'}, step "${incident.step}": ${incident.error}`));
+        box.append(make('div', 'choice', incident.action ? `The operator chose ${incident.action}.` : 'No choice was recorded.'));
+        card.append(box);
+      }
+      for (const clip of step.clips) card.append(renderClip(clip, runId));
+      return card;
+    }
+
+    function renderClip(clip, runId) {
+      const box = make('div', 'clip');
+      box.append(make('div', 'caption', `Clip around the failure · ${clip.camera} · ${clip.frames} frames`));
+      const player = make('div');
+      box.append(player);
+      createClipPlayer(player, { apiBase: API_BASE, runId, file: clip.file });
+      return box;
+    }
+
+    async function showRun(runId) {
+      clearTimeout(refreshTimer);
+      selected = runId;
+      for (const item of listEl.children) item.setAttribute?.('aria-current', 'false');
+      let record;
+      let events;
+      try {
+        record = await getJson(`/api/runs/${encodeURIComponent(runId)}`);
+        events = (await getJson(`/api/runs/${encodeURIComponent(runId)}/events?limit=50000&types=${VIEW_EVENT_TYPES.join(',')}`)).events;
+      } catch (error) {
+        viewEl.replaceChildren(make('div', 'empty', `Could not load this run: ${error.message}`));
+        return;
+      }
+      if (selected !== runId) return;
+      const view = stepsFromEvents(events);
+
+      const head = make('div', 'run-head');
+      const titles = make('div');
+      titles.append(make('h2', '', record.workflow_name || record.workflow_id || record.id));
+      const profile = record.profile ? ` · profile ${record.profile}` : '';
+      titles.append(make('div', 'sub', `${when(record.started_at)} · ${describeRun(record)}${profile}`));
+      titles.append(make('div', 'sub', `Run ${record.id}`));
+      const actions = make('div');
+      const remove = make('button', 'danger', 'Delete run');
+      remove.type = 'button';
+      remove.disabled = record.status === 'running';
+      remove.addEventListener('click', () => deleteRun(record));
+      actions.append(remove);
+      head.append(titles, actions);
+
+      const parts = [head];
+      if (record.status === 'interrupted') {
+        parts.push(make('div', 'notice', 'The server stopped before this run did, so its record ends early.'));
+      }
+      // An error already shown on the step it stopped is not repeated above the steps.
+      if (view.error && !view.steps.some((step) => step.error === view.error)) {
+        parts.push(make('div', 'notice bad', view.error));
+      }
+      for (const gap of view.gaps) {
+        const who = gap.camera === '*' ? 'No camera could be reached' : `Camera ${gap.camera} gave no pictures`;
+        const span = gap.to && gap.from ? ` for ${formatClock(gap.to - gap.from)}` : ' until the run ended';
+        parts.push(make('div', 'notice', `${who}${span}. ${gap.reason}`));
+      }
+      const pictures = view.steps.reduce((count, step) => count + step.pictures.length, 0);
+      if (!pictures && !view.gaps.length && view.steps.length) {
+        parts.push(make('div', 'notice', record.mode === 'simulate'
+          ? 'No pictures: a simulated run is only pictured by a test-pattern camera, never by a real one.'
+          : 'No pictures: vision was off, or no camera was running, when this run started.'));
+      }
+      const steps = make('div', 'steps');
+      view.steps.forEach((step, index) => steps.append(renderStep(step, index + 1, record.id)));
+      if (!view.steps.length) steps.append(make('div', 'empty', 'This run recorded no steps.'));
+      for (const clip of view.loose.filter((item) => item.frames !== undefined)) steps.append(renderClip(clip, record.id));
+      parts.push(steps);
+      viewEl.replaceChildren(...parts);
+      await refreshList();
+      // A run still going is read again until it ends.
+      if (record.status === 'running') refreshTimer = setTimeout(() => showRun(runId), 2000);
+    }
+
+    async function deleteRun(record) {
+      const name = record.workflow_name || record.id;
+      if (!window.confirm(`Delete the record of "${name}" from ${when(record.started_at)}, with its pictures and clips? This cannot be undone.`)) return;
+      const response = await fetch(`${API_BASE}/api/runs/${encodeURIComponent(record.id)}`, { method: 'DELETE' });
+      if (!response.ok) {
+        window.alert((await response.json().catch(() => ({}))).detail || 'Could not delete this run.');
+        return;
+      }
+      selected = null;
+      history.replaceState(null, '', window.location.pathname);
+      viewEl.replaceChildren(make('div', 'empty', 'Run deleted. Choose a run on the left.'));
+      await refreshList();
+    }
+
+    function route() {
+      const runId = decodeURIComponent(window.location.hash.slice(1));
+      if (runId) showRun(runId);
+    }
+
+    document.getElementById('btn-refresh').addEventListener('click', refreshList);
+    window.addEventListener('hashchange', route);
+    await refreshList();
+    route();
+  </script>
+</body>
+</html>

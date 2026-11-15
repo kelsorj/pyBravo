@@ -27,6 +27,7 @@ The server publishes several browser pages from one process:
 | `/liquid-class-editor` | Liquid class editor | Edit liquid classes and pipette techniques |
 | `/tip-editor` | Tip editor | Edit tip definitions |
 | `/vision-calibration` | Vision calibration | Calibrate and verify the optional deck camera |
+| `/runs` | Runs | Look back at any workflow run: its steps, the cameras' pictures of each, and a clip around anything that went wrong |
 | `/workflow` | Workflow editor (earlier) | Superseded by `/designer` |
 
 `/workflow` is an earlier, simpler workflow editor that is still served for

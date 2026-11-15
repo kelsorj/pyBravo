@@ -111,6 +111,20 @@ separately installed camera SDK.
 | `PYBRAVO_VISION_SDK_ROOT` | Camera SDK location, exported to the vision service launcher from the profile's `vision.sdk_root`. | `external/pyorbbecsdk` |
 | `PYBRAVO_VISION_STATIC_IMAGE` | Path to a still image the vision service should serve instead of opening a camera. Useful for development without hardware. | unset (live camera, falling back to the saved reference image) |
 
+### Run records
+
+Every workflow run is recorded: its events, step pictures and incident clips.
+See [workflows](workflows.md#the-record-of-a-run).
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `PYBRAVO_RUNS_DIR` | Folder that holds one sub-folder per run. It contains pictures of the instrument and its surroundings, so keep it out of any repository and off shared drives you do not mean to share it on. | `~/.pybravo/runs` |
+| `PYBRAVO_RUNS_MAX_GB` | Total size past which the oldest finished runs are removed when a new run starts. `0` means no size limit. | `20` |
+| `PYBRAVO_RUNS_MAX_DAYS` | Age past which a finished run is removed when a new run starts. `0` means no age limit. | `30` |
+
+A run that is still going is never removed. Set both limits to `0` to keep
+every run until you delete it yourself.
+
 ### Protocol Assistant and LLM workflow drafter
 
 Optional. [Protocol Assistant](protocol-assistant.md) uses the local compatible

@@ -962,6 +962,9 @@ body.protocol-preview-active:not(.protocol-compiled-preview) #viewport-float { d
                     <button class="playback-btn" id="scrub-end" title="End" style="font-size:10px; padding: 2px 6px;">&#x23ED;</button>
                 </div>
             </div>
+            <!-- Pictures the cameras took of this run, newest on the right. Filled by
+                 createEvidenceStrip; hidden unless the run is being recorded. -->
+            <div id="evidence-strip" style="margin-top: 8px;"></div>
             <div class="progress-bar" style="margin-top: 6px;">
                 <div class="progress-bar-fill" id="progress-fill"></div>
             </div>
@@ -1040,6 +1043,11 @@ body.protocol-preview-active:not(.protocol-compiled-preview) #viewport-float { d
         <div class="modal-body" style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
             <p id="task-prompt-message" style="font-size: 13px; line-height: 1.4; color: var(--text);">The active task is waiting for operator input.</p>
             <pre id="task-prompt-details" style="margin: 0; padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px; font-family: var(--mono, monospace); font-size: 11px; color: var(--text-dim); max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word;"></pre>
+            <!-- What the camera saw when the step failed, so the choice below is made with the scene in view. -->
+            <figure id="task-prompt-picture" style="display:none; margin: 10px 0 0;">
+                <img alt="Camera picture taken when the step failed" style="display:block; width:100%; height:auto; border-radius:4px; border:1px solid var(--border); background:#000;">
+                <figcaption style="font-size: 10px; color: var(--text-dim); margin-top: 4px;">The camera's view when this step failed. It is not live.</figcaption>
+            </figure>
         </div>
         <div class="modal-footer" style="gap: 8px;">
             <button class="toolbar-btn" id="task-prompt-abort" style="font-size: 11px;">Abort</button>
@@ -1622,6 +1630,7 @@ body.protocol-preview-active:not(.protocol-compiled-preview) #viewport-float { d
 // maintaining by hand. It has to stay present for the rewrite to find it.
 import { RobotScene } from '/static/src/robot-scene.js?v=dev';
 import { createPhysicalDiagnosticView } from '/static/src/physical-diagnostic-view.js?v=dev';
+import { createEvidenceStrip } from '/static/src/run-evidence.js?v=dev';
 
 // Litegraph is loaded as a global via the script tag above
 const LiteGraph = window.LiteGraph;
@@ -8046,6 +8055,29 @@ function workflowCompletionMessage(data, {hardware = false} = {}) {
     return 'Simulation complete · modeled collision checks passed · use scrubber to review';
 }
 
+// ── Run pictures ────────────────────────────────────────────────────
+// The server records each run and has the cameras picture every step. The
+// strip under the scrubber shows those pictures as they arrive, and the one
+// taken at a failure is put in the operator prompt.
+function setTaskPromptPicture(url) {
+    const figure = document.getElementById('task-prompt-picture');
+    if (!figure) return;
+    figure.querySelector('img').src = url || '';
+    figure.style.display = url ? '' : 'none';
+}
+
+const evidenceStrip = createEvidenceStrip(document.getElementById('evidence-strip'), {
+    apiBase: API_BASE,
+    onIncidentPicture: (url) => setTaskPromptPicture(url),
+});
+
+// Called with every workflow event, before the run panel handles it.
+function noteRunEvidence(data) {
+    evidenceStrip.handle(data);
+    // A new step or a new run means the last failure's picture no longer applies.
+    if (data.type === 'workflow:node_start' || data.type === 'workflow:start') setTaskPromptPicture('');
+}
+
 // ── WebSocket Workflow Events ───────────────────────────────────────
 function handleWorkflowEvent(data) {
     const progress = document.getElementById('playback-progress');
@@ -8353,8 +8385,13 @@ function hookWorkflowEvents() {
             const data = JSON.parse(event.data);
             if (isCompiledProtocolPreviewTab()) return;
             if (data.type && data.type.startsWith('workflow:')) {
-                console.log('Workflow event:', data);
-                handleWorkflowEvent(data);
+                noteRunEvidence(data);
+                // Picture announcements are for the strip alone; the run panel
+                // and its timeline never see them.
+                if (!data.type.startsWith('workflow:evidence')) {
+                    console.log('Workflow event:', data);
+                    handleWorkflowEvent(data);
+                }
             }
             // Hardware state updates carry task_status — drive the operator-prompt modal.
             if (data.task_status !== undefined) {

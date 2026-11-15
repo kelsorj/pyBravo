@@ -122,6 +122,14 @@ def test_each_step_gets_a_picture_when_it_starts_and_when_it_ends(tmp_path):
     assert float(asked["at"][0]) == pytest.approx(start["run_time"], abs=1e-3)
 
 
+def test_the_end_of_a_run_gets_one_picture_not_two(tmp_path):
+    store, recorder, collector, _ = _collector(tmp_path, FakeVision())
+    recorder.record({"type": "workflow:node_start", "node_id": 5, "task_name": "flow/End"})
+    recorder.record({"type": "workflow:node_complete", "node_id": 5, "status": "ok"})
+    _finish(recorder, collector)
+    assert [(p["phase"], p["task_name"]) for p in _evidence(store, recorder.run_id, "snapshot")] == [("start", "flow/End")]
+
+
 def test_the_same_frame_is_stored_once(tmp_path):
     vision = FakeVision()
     vision.frozen_seq = 77
