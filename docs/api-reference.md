@@ -883,7 +883,9 @@ During a run the same check is announced as events on `/ws/state` and kept in th
 
 After Tips On and Tips Off the finding is `{check: "tips_on_head", target: "head/tips", expected:
 "present" | "absent", observed, verdict, ...}`: the space under the head compared with the same space
-just before the step. After a plate move the findings are the deck check's.
+just before the step. After a plate move the findings are the deck check's. After Aspirate, Dispense
+and Mix the finding is `{check: "tips_uniformity", observed: "uniform" | "odd_one_out" | "unknown",
+odd_columns, columns_seen, ...}`, always under policy `record`: it never holds a run.
 
 Answer a hold with `POST /api/user_prompt_response`: `{"request_id", "value": "retry"}` or
 `"continue"`, or `{"request_id", "cancelled": true}` to stop the run. `GET /api/workflows/pending-hold`

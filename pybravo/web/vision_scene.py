@@ -136,6 +136,23 @@ def tips_box(positions: dict[str, float], head: dict[str, Any], tip_length_mm: f
             "upper_mm": [x + span_x + pitch / 2, y + span_y + pitch / 2, barrel_z]}
 
 
+def tip_columns(positions: dict[str, float], head: dict[str, Any], tip_length_mm: float | None) -> list[dict[str, Any]]:
+    """The space under the barrels, cut into one box per column of tips.
+
+    Columns run along X, so from a camera in front of the instrument they
+    stand side by side. Empty when the head or the tips cannot be placed.
+    """
+    region = tips_box(positions, head, tip_length_mm)
+    if region is None:
+        return []
+    pitch = float(head.get("pitch_mm") or 9.0)
+    x = float(positions["X"])
+    return [{"index": column,
+             "lower_mm": [x + (column - 0.5) * pitch, region["lower_mm"][1], region["lower_mm"][2]],
+             "upper_mm": [x + (column + 0.5) * pitch, region["upper_mm"][1], region["upper_mm"][2]]}
+            for column in range(int(head.get("cols") or 12))]
+
+
 def expected_scene(bravo: Any) -> dict[str, Any]:
     """Pads and labware as the software believes them to be, plus named points for calibration."""
     boxes: list[dict[str, Any]] = []

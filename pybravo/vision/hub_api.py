@@ -471,6 +471,56 @@ async def check_region(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _tip_columns_for(camera_id: str, request: dict[str, Any], max_stale_ms: int) -> dict[str, Any]:
+    report: dict[str, Any] = {"camera": camera_id, "usable": False, "reason": "", "findings": []}
+    calibration = camera_calibration.load(camera_id)
+    if calibration is None:
+        report["reason"] = "its position has not been solved"
+        return report
+    try:
+        frame = _fresh_frame(camera_id, max_stale_ms)
+    except HTTPException as exc:
+        report["reason"] = str(exc.detail)
+        return report
+    current = checks.decode(frame.jpeg)
+    if current is None:
+        report["reason"] = "a picture could not be read"
+        return report
+    report.update(usable=True, frame_seq=frame.seq, captured_at=frame.captured_at)
+    report["findings"] = [checks.check_tip_columns(
+        camera=camera_id, matrix=calibration["model"]["matrix"], current=current,
+        columns=list(request.get("columns") or []), exclude_boxes=list(request.get("exclude_boxes") or []))]
+    return report
+
+
+@router.post("/checks/tip-columns")
+async def check_tip_columns(request: dict[str, Any]) -> dict[str, Any]:
+    """Whether every column of tips on the head looks like its neighbours.
+
+    Body: ``{"columns": [{"index", "lower_mm", "upper_mm"}], "exclude_boxes", "cameras", "max_stale_ms"}``.
+    For after an aspirate or a dispense. An observation that compares the tips with each other; it
+    measures no volume and cannot see a fault common to every column.
+    """
+    hub = get_hub()
+    wanted = request.get("cameras")
+    cameras = [config.id for config in hub.configs() if config.enabled and (not wanted or config.id in wanted)]
+    max_stale_ms = int(request.get("max_stale_ms") or 2000)
+    reports = [await asyncio.to_thread(_tip_columns_for, camera_id, request, max_stale_ms) for camera_id in cameras]
+    findings = checks.combine_findings([report["findings"] for report in reports if report["usable"]])
+    if not findings:
+        findings = [{
+            "check": "tips_uniformity", "target": "head/tips", "camera": None, "cameras": [], "expected": "uniform",
+            "expected_label": "tips", "observed": "unknown", "verdict": "unknown", "confidence": 0.0, "change": None,
+            "region_px": [], "odd_columns": [], "columns_seen": 0,
+            "reason": "no camera could check it" if reports else "no camera is set up",
+        }]
+    return {
+        "checked_at": time.time(),
+        "findings": findings,
+        "cameras": [{key: value for key, value in report.items() if key != "findings"} for report in reports],
+    }
+
+
 def _compare_pair(pair: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {"id": pair.get("id")}
     try:

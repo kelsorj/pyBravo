@@ -78,8 +78,14 @@ def step_policy(graph_data: dict[str, Any], properties: dict[str, Any] | None) -
     return shared if shared in POLICIES else DEFAULT_POLICY
 
 
+# After these steps the tips are compared with each other. It is recorded and
+# never holds the run, whatever the policy: a run held with liquid in the tips
+# on the strength of an untried observation would do more harm than good.
+LIQUID_STEPS = frozenset({"liquid/Aspirate", "liquid/Dispense", "liquid/Mix"})
+
+
 def has_step_check(node_type: str) -> bool:
-    return node_type in TIP_STEPS or node_type in PLATE_STEPS
+    return node_type in TIP_STEPS or node_type in PLATE_STEPS or node_type in LIQUID_STEPS
 
 
 def deck_check_request(bravo: Any, positions: dict[str, float] | None = None) -> dict[str, Any]:
@@ -138,6 +144,12 @@ def describe(finding: dict[str, Any]) -> str:
         if finding.get("verdict") == "unknown":
             return f"Tips on the head could not be checked ({finding.get('reason') or 'no reason given'})."
         return "Tips on the head: as expected."
+    if finding.get("check") == "tips_uniformity":
+        if finding.get("verdict") == "mismatch":
+            return f"The tips do not all look alike: {finding.get('reason') or 'one column differs'}."
+        if finding.get("verdict") == "unknown":
+            return f"The tips could not be compared with each other ({finding.get('reason') or 'no reason given'})."
+        return "Every column of tips looks like the others."
     place = f"Position {finding.get('location')}"
     expected = finding.get("expected_label") or ("labware" if finding.get("expected") == "occupied" else "nothing")
     if finding.get("verdict") == "mismatch":
@@ -340,11 +352,21 @@ class CameraCheckRunner:
         positions = self._positions(executor)
         if node_type in PLATE_STEPS:
             return await self._ask(deck_check_request(self._bravo, positions))
-        expected = TIP_STEPS[node_type]
         try:
             head = vision_scene.head_parameters(self._bravo)
         except Exception:
             head = {}
+        if node_type in LIQUID_STEPS:
+            columns = vision_scene.tip_columns(positions, head, head.get("attached_tip_length_mm"))
+            if not columns:
+                return {"cameras": [], "findings": [_unknown(
+                    "tips_uniformity", "head/tips", "uniform",
+                    "there are no tips of known length on a head of known position to look at")]}
+            request = {"check": "tips_uniformity", "target": "head/tips", "expected": "uniform", "columns": columns,
+                       "exclude_boxes": [{"lower_mm": box["lower_mm"], "upper_mm": box["upper_mm"]}
+                                         for box in vision_scene.head_boxes(positions, {**head, "tips_on": False})]}
+            return await self._ask(request, "/checks/tip-columns")
+        expected = TIP_STEPS[node_type]
         # Tips just picked up are measured by the tips now on the head; tips
         # just ejected by the ones that were on it before.
         length = (head if expected == "present" else before["head"]).get("attached_tip_length_mm")
@@ -374,6 +396,8 @@ class CameraCheckRunner:
         if before is None:
             return
         policy = step_policy(self._graph, properties)
+        if node_type in LIQUID_STEPS:
+            policy = "record"          # an observation only; see LIQUID_STEPS
         while True:
             self._count += 1
             try:

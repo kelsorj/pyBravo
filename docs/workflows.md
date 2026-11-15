@@ -405,6 +405,16 @@ setting, which wins for that step.
 | Tips Off | The same space, where the tips were | Something is still hanging under the head |
 | Pick/Place, Stack, Destack, Mount, Unmount, Delid, Relid | The whole deck again | A plate is not where the move should have left it, or the place it left still looks occupied |
 
+After Aspirate, Dispense and Mix the tips are compared with each other: every
+column of tips should look like its neighbours, and one that does not (a tip
+that drew air, a clog, a missing tip) is recorded with the step. This one is an
+observation only. It is recorded whenever step checks are not Off and it never
+holds the run, whatever the setting, because a run held with liquid in the tips
+on the strength of an untried observation would do more harm than good. It
+measures no volume, cannot see a fault common to every column, needs the liquid
+to show against what is behind the tips, and may name the column next to the
+odd one as well.
+
 A hold after a step comes when the step has already finished and before the
 next one begins. **Check again** looks again; it does not repeat the step.
 **Run anyway** carries on with the next step. **Stop the run** ends it there.

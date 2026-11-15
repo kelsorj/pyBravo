@@ -356,7 +356,7 @@ async def test_steps_with_nothing_to_look_at_are_left_alone_and_off_means_off():
     vision = Vision(OK)
     run = Run()
     checks = step_runner(vision, TipBravo())
-    for node_type in ("liquid/Aspirate", "system/Home", "sensor/ReadBarcode"):
+    for node_type in ("system/Home", "sensor/ReadBarcode", "system/DockGripper"):
         await checks.before_node(run, 3, node_type, {})
         await checks.after_node(run, 3, node_type, {})
     await checks.before_node(run, 4, "tips/TipsOn", {"camera_check": "off"})
@@ -603,3 +603,57 @@ def test_the_planning_agent_can_ask_what_the_cameras_see_and_nothing_more():
     refused = dispatch({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                         "params": {"name": "bravo_observe_deck", "arguments": {"location": 5}}}, fetch)
     assert "error" in refused and len(calls) == 1
+
+
+# -- tips compared with each other after liquid steps --------------------------------------
+
+
+def uniformity(verdict, reason=""):
+    return {"check": "tips_uniformity", "target": "head/tips", "expected": "uniform", "verdict": verdict,
+            "observed": {"ok": "uniform", "mismatch": "odd_one_out"}.get(verdict, "unknown"), "reason": reason}
+
+
+async def test_after_an_aspirate_the_tips_are_compared_with_each_other_and_it_never_holds_the_run():
+    bravo = TipBravo()
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 46.0
+    odd = uniformity("mismatch", "column 5 does not look like the columns beside it")
+    for start_policy, properties in ((None, {}), ("require", {}), ("advise", {"camera_check": "require"})):
+        vision = Vision([odd])
+        run = Run()                                   # any hold would fail the test: Run has no answers
+        checks = step_runner(vision, bravo, start_policy=start_policy)
+        await checks.before_node(run, 7, "liquid/Aspirate", properties)
+        await checks.after_node(run, 7, "liquid/Aspirate", properties)
+        path, request = next(item for item in vision.requests if item[0].startswith("/checks"))
+        assert path == "/checks/tip-columns" and len(request["columns"]) == 12
+        column = request["columns"][0]
+        assert column["upper_mm"][2] - column["lower_mm"][2] == pytest.approx(46.0)
+        assert column["upper_mm"][0] - column["lower_mm"][0] == pytest.approx(9.0)
+        (event,) = run.events
+        assert event["policy"] == "record" and event["decision"] == "pass" and run.holds == []
+        assert event["summary"]["mismatch"] == 1 and event["task_name"] == "liquid/Aspirate"
+
+
+async def test_liquid_steps_are_left_alone_when_step_checks_are_off_or_there_are_no_tips_to_look_at():
+    bravo = TipBravo()
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 46.0
+    vision = Vision([uniformity("ok")])
+    run = Run()
+    checks = step_runner(vision, bravo, start_policy="off")
+    await checks.before_node(run, 7, "liquid/Dispense", {})
+    await checks.after_node(run, 7, "liquid/Dispense", {})
+    assert vision.requests == [] and run.events == []
+
+    no_tips = TipBravo()
+    checks = step_runner(vision, no_tips, start_policy="record")
+    await checks.before_node(run, 8, "liquid/Aspirate", {})
+    await checks.after_node(run, 8, "liquid/Aspirate", {})
+    assert vision.requests == []
+    assert run.events[0]["findings"][0]["verdict"] == "unknown" and "no tips of known length" in \
+        run.events[0]["findings"][0]["reason"]
+
+
+def test_what_a_tip_comparison_found_is_said_plainly():
+    assert camera_checks.describe(uniformity("mismatch", "column 5 does not look like the columns beside it")) == (
+        "The tips do not all look alike: column 5 does not look like the columns beside it.")
+    assert camera_checks.describe(uniformity("ok")) == "Every column of tips looks like the others."
+    assert "could not be compared" in camera_checks.describe(uniformity("unknown", "too dark"))

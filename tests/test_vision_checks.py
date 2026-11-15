@@ -336,3 +336,76 @@ def test_a_camera_that_has_been_knocked_is_reported_as_moved_not_as_a_changed_de
     assert result["verdict"] == "unknown" and result["reason"] == checks.CAMERA_MOVED
     picture, shift, problem = checks.steady(reference, knocked)
     assert problem == checks.CAMERA_MOVED and shift is None and picture is knocked
+
+
+# -- tips compared with each other ----------------------------------------------------
+
+
+def tip_columns(positions, length=TIP_LENGTH):
+    """One box per column of tips under the head, as the server works them out."""
+    region = vision_scene.tips_box(positions, HEAD, length)
+    pitch = HEAD["pitch_mm"]
+    return [{"index": column,
+             "lower_mm": [positions["X"] + (column - 0.5) * pitch, region["lower_mm"][1], region["lower_mm"][2]],
+             "upper_mm": [positions["X"] + (column + 0.5) * pitch, region["upper_mm"][1], region["upper_mm"][2]]}
+            for column in range(HEAD["cols"])]
+
+
+def tips_with_liquid(positions, fill_mm, length=TIP_LENGTH):
+    """The head with twelve columns of pale tips, each holding dark liquid to a given height."""
+    (body,) = vision_scene.head_boxes(positions, HEAD)
+    boxes = scene() + [render.box(body["lower_mm"], body["upper_mm"], render.HEAD_COLOUR)]
+    for column in tip_columns(positions, length):
+        (x0, y0, z0), (x1, y1, z1) = column["lower_mm"], column["upper_mm"]
+        level = fill_mm[column["index"]]
+        boxes.append(render.box((x0 + 1.5, y0, z0 + level), (x1 - 1.5, y1, z1), PALE_TIPS))            # empty part
+        if level > 0:
+            boxes.append(render.box((x0 + 1.5, y0, z0), (x1 - 1.5, y1, z0 + level), (120, 60, 30)))   # liquid
+    return boxes
+
+
+def columns_check(fill_mm, **picture):
+    positions = head_at(8, lift=45.0)
+    current = render.render(SIDE_ON, tips_with_liquid(positions, fill_mm), **picture)
+    return checks.check_tip_columns(camera="side", matrix=SIDE_ON.matrix.tolist(), current=current,
+                                    columns=tip_columns(positions),
+                                    exclude_boxes=vision_scene.head_boxes(positions, HEAD))
+
+
+def test_tips_that_all_hold_the_same_look_uniform_through_noise_and_dimmer_light():
+    for picture in ({}, {"noise": 3.0}, {"brightness": 0.8, "noise": 3.0}):
+        finding = columns_check([20.0] * 12, **picture)
+        assert finding["observed"] == "uniform" and finding["verdict"] == "ok", (picture, finding["reason"])
+        assert finding["columns_seen"] >= 8 and finding["odd_columns"] == []
+    assert columns_check([0.0] * 12)["verdict"] == "ok"                 # all empty is also uniform
+
+
+def test_a_column_that_drew_short_is_the_odd_one_out_and_is_named():
+    fill = [20.0] * 12
+    fill[4] = 4.0                                                       # the fifth column drew almost nothing
+    finding = columns_check(fill, noise=3.0)
+    assert finding["observed"] == "odd_one_out" and finding["verdict"] == "mismatch"
+    assert finding["odd_columns"] == [4] and "column 5 does not look like" in finding["reason"]
+    # Seen at an angle, a column's neighbour shows through beside it, so the column next to
+    # the odd one can be named as well. The odd one is always among those named.
+    empty = [20.0] * 12
+    empty[9] = 0.0
+    named = columns_check(empty)["odd_columns"]
+    assert 9 in named and all(abs(column - 9) <= 1 for column in named)
+
+
+def test_a_fault_common_to_every_column_cannot_be_seen_this_way():
+    """Pinned so the limit is not forgotten: comparing tips with each other says nothing if they are all wrong."""
+    assert columns_check([4.0] * 12)["verdict"] == "ok"
+
+
+def test_with_too_few_columns_in_view_or_no_light_there_is_no_answer():
+    positions = head_at(8, lift=45.0)
+    picture = render.render(SIDE_ON, tips_with_liquid(positions, [20.0] * 12))
+    few = checks.check_tip_columns(camera="side", matrix=SIDE_ON.matrix.tolist(), current=picture,
+                                   columns=tip_columns(positions)[:3])
+    assert few["verdict"] == "unknown" and "too few columns" in few["reason"]
+    dark = (picture.astype(float) * 0.04).astype(np.uint8)
+    unlit = checks.check_tip_columns(camera="side", matrix=SIDE_ON.matrix.tolist(), current=dark,
+                                     columns=tip_columns(positions))
+    assert unlit["verdict"] == "unknown"

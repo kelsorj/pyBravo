@@ -255,6 +255,109 @@ def check_region(*, camera: str, matrix: Any, reference: np.ndarray, current: np
     return finding
 
 
+# -- tips compared with each other ----------------------------------------------
+
+PROFILE_BINS = 24
+MIN_COLUMNS = 4
+# A column whose light-and-dark pattern is this many grey levels from its
+# neighbours' is the odd one out.
+ODD_ONE_OUT_LEVELS = 14.0
+
+
+def _column_profile(grey: np.ndarray, mask: np.ndarray) -> np.ndarray | None:
+    """How brightness runs from the top of a column of tips to the bottom, in a fixed number of steps."""
+    rows = np.where(mask.any(axis=1))[0]
+    if len(rows) < PROFILE_BINS or int((mask > 0).sum()) < MIN_REGION_PIXELS // 2:
+        return None
+    selected = mask > 0
+    means = np.array([grey[row][selected[row]].mean() if selected[row].any() else np.nan
+                      for row in range(rows[0], rows[-1] + 1)])
+    means = means[~np.isnan(means)]
+    if len(means) < PROFILE_BINS:
+        return None
+    edges = np.linspace(0, len(means), PROFILE_BINS + 1).astype(int)
+    return np.array([means[edges[index]:max(edges[index + 1], edges[index] + 1)].mean() for index in range(PROFILE_BINS)])
+
+
+def check_tip_columns(*, camera: str, matrix: Any, current: np.ndarray, columns: list[dict[str, Any]],
+                      exclude_boxes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Whether every column of tips looks like its neighbours.
+
+    After an aspirate every tip should hold the same amount, so every column
+    of tips should look alike from the side. A column that does not is worth
+    a look: a tip that drew air, a clog, a tip that is missing. This compares
+    the tips with each other, so it needs no reference picture and no idea of
+    what a full tip looks like.
+
+    It is an observation, not a measurement of volume. It cannot see a fault
+    that affects every column the same way, it needs the liquid to show
+    against what is behind the tips, and it sees columns, not single tips:
+    from the side the tips of one column hide each other. Seen at an angle a
+    column's neighbour shows beside it, so the column next to the odd one may
+    be named too.
+    """
+    finding: dict[str, Any] = {
+        "check": "tips_uniformity", "target": "head/tips", "camera": camera, "expected": "uniform",
+        "expected_label": "tips", "observed": "unknown", "verdict": "unknown", "confidence": 0.0, "reason": "",
+        "change": None, "region_px": [], "odd_columns": [], "columns_seen": 0,
+    }
+    height, width = current.shape[:2]
+    excluded = np.zeros((height, width), np.uint8)
+    for item in exclude_boxes or []:
+        shape = projection.project_box(matrix, item["lower_mm"], item["upper_mm"])
+        if shape is not None:
+            excluded |= polygon_mask((height, width), shape["outline"])
+    grey = _grey(current)
+    profiles: dict[int, np.ndarray] = {}
+    outlines = []
+    for column in columns:
+        shape = projection.project_box(matrix, column["lower_mm"], column["upper_mm"])
+        if shape is None or projection.visible_fraction(shape["outline"], width, height) < 0.9:
+            continue
+        mask = polygon_mask((height, width), shape["outline"])
+        mask[excluded > 0] = 0
+        profile = _column_profile(grey, mask)
+        if profile is not None:
+            profiles[int(column["index"])] = profile
+            outlines.append(shape["outline"])
+    finding["columns_seen"] = len(profiles)
+    if len(profiles) < MIN_COLUMNS:
+        finding["reason"] = "too few columns of tips can be seen to compare them with each other"
+        return finding
+    brightness = float(np.mean([profile.mean() for profile in profiles.values()]))
+    if brightness < TOO_DARK:
+        finding["reason"] = "the picture is too dark there"
+        return finding
+    hull = projection.convex_hull([point for outline in outlines for point in outline])
+    finding["region_px"] = [[round(x, 1), round(y, 1)] for x, y in hull]
+    indexes = sorted(profiles)
+    distances = {}
+    for index in indexes:
+        # Compared with its six nearest columns: near enough that a slow change
+        # of light across the head is not mistaken for an odd tip, and enough
+        # of them that one odd neighbour does not make a good column look odd.
+        near = sorted((other for other in indexes if other != index), key=lambda other: abs(other - index))[:6]
+        typical = np.median(np.stack([profiles[other] for other in near]), axis=0)
+        distances[index] = float(np.abs(profiles[index] - typical).mean())
+    odd = [index for index in indexes if distances[index] >= ODD_ONE_OUT_LEVELS]
+    worst = max(distances.values())
+    finding["change"] = round(min(1.0, worst / (2 * ODD_ONE_OUT_LEVELS)), 3)
+    finding["odd_columns"] = odd
+    if odd:
+        finding.update(observed="odd_one_out", verdict="mismatch",
+                       confidence=round(min(1.0, 0.5 + 0.5 * (worst - ODD_ONE_OUT_LEVELS) / ODD_ONE_OUT_LEVELS), 3),
+                       reason="column " + ", ".join(str(index + 1) for index in odd)
+                              + (" does" if len(odd) == 1 else " do") + " not look like the columns beside it")
+    elif worst <= ODD_ONE_OUT_LEVELS * 0.8:
+        # The outermost columns are seen at an angle and always differ a little
+        # from their neighbours, which is why this band is not narrower.
+        finding.update(observed="uniform", verdict="ok",
+                       confidence=round(1.0 - worst / ODD_ONE_OUT_LEVELS, 3))
+    else:
+        finding["reason"] = "one column differs a little from the columns beside it, but not clearly"
+    return finding
+
+
 # -- one whole picture against another ------------------------------------------
 
 GRID_COLUMNS = 16

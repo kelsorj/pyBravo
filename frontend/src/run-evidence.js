@@ -544,6 +544,11 @@ export function describeFinding(finding) {
         if (finding.verdict === 'unknown') return `Tips on the head could not be checked (${finding.reason || 'no reason given'}).`;
         return 'Tips on the head: as expected.';
     }
+    if (finding.check === 'tips_uniformity') {
+        if (finding.verdict === 'mismatch') return `The tips do not all look alike: ${finding.reason || 'one column differs'}.`;
+        if (finding.verdict === 'unknown') return `The tips could not be compared with each other (${finding.reason || 'no reason given'}).`;
+        return 'Every column of tips looks like the others.';
+    }
     const place = `Position ${finding.location}`;
     if (finding.verdict === 'mismatch') {
         return finding.observed === 'occupied'
