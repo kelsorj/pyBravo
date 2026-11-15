@@ -17,6 +17,8 @@ const state = {
     connected: false,
     positions: { X: 0, Y: 0, Z: 0, W: 0, G: 0, Zg: 0 },
     renderPositions: { X: 0, Y: 0, Z: 0, W: 0, G: 0, Zg: 0 },
+    // Axes whose reported position is not real yet; see unhomedAxes().
+    unhomedAxes: [],
     motorsEnabled: {},
     telemetry: {},
     taskStatus: {},
@@ -2726,6 +2728,72 @@ function connectWebSocket() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
+// AXES WITH NO REAL POSITION YET
+// ══════════════════════════════════════════════════════════════════════
+//
+// An axis that has not been homed since the instrument was switched on
+// reports zero travel, and the server turns that into the axis's lower limit.
+// Drawn as it stands, an unhomed gripper sits 54 mm above its nest, inside the
+// head, and the readouts show limits as if they were measurements. Those
+// numbers are not where the axes are, so they are neither shown nor drawn as
+// such: the readout says "not homed", and the 3D view draws the axis at rest
+// and says that it is doing so.
+
+// Where an axis with no real position is drawn. X and Y have no resting
+// place worth guessing, so they are left as reported.
+const UNHOMED_REST_POSE = { Z: 0, W: 0, G: 0, Zg: -20 };
+const UNHOMED_CONTROLLERS = new Set(['darwin', 'darwin_native']);
+
+// The axes whose reported position is not real: the instrument is connected
+// but not initialized, the axis has not been homed in this session, and it
+// reports exactly its hardware minimum.
+function unhomedAxes(data) {
+    const found = [];
+    if (!data || !data.connected || data.initialized) return found;
+    if (!UNHOMED_CONTROLLERS.has(data.controller_type)) return found;
+    const homed = Array.isArray(data.homed_axes) ? data.homed_axes : [];
+    for (const [axis, value] of Object.entries(data.positions || {})) {
+        const minimum = data.telemetry && data.telemetry[axis] ? data.telemetry[axis].hardware_minimum : undefined;
+        if (homed.includes(axis) || typeof minimum !== 'number' || typeof value !== 'number') continue;
+        if (Math.abs(value - minimum) < 1e-6) found.push(axis);
+    }
+    return found;
+}
+
+// The position the 3D view should draw for an axis.
+function drawnPosition(axis, positions, unhomed) {
+    const atRest = unhomed.includes(axis) && Object.prototype.hasOwnProperty.call(UNHOMED_REST_POSE, axis);
+    return atRest ? UNHOMED_REST_POSE[axis] : positions[axis];
+}
+
+function unhomedNoteText(unhomed) {
+    if (!unhomed.length) return '';
+    return `Not homed: ${unhomed.join(', ')} ${unhomed.length === 1 ? 'has' : 'have'} no real position yet. `
+        + 'The 3D view shows a resting pose, not where the instrument is. Press Initialize.';
+}
+
+function showUnhomedNote(unhomed) {
+    const viewport = document.getElementById('viewport');
+    if (!viewport) return;
+    let note = document.getElementById('unhomed-note');
+    if (!unhomed.length) {
+        if (note) note.remove();
+        return;
+    }
+    if (!note) {
+        note = document.createElement('div');
+        note.id = 'unhomed-note';
+        note.style.cssText = 'position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:5;'
+            + 'max-width:80%;padding:8px 12px;border-radius:8px;font-size:12px;line-height:1.35;'
+            + 'background:rgba(60,45,5,0.92);color:#ffe9a8;border:1px solid #f0c35b;pointer-events:none;';
+        if (getComputedStyle(viewport).position === 'static') viewport.style.position = 'relative';
+        viewport.append(note);
+    }
+    const text = unhomedNoteText(unhomed);
+    if (note.textContent !== text) note.textContent = text;
+}
+
+// ══════════════════════════════════════════════════════════════════════
 // STATE UPDATE (from WebSocket)
 // ══════════════════════════════════════════════════════════════════════
 
@@ -2742,17 +2810,25 @@ function updateRobotState(data) {
     applyGripperUi(data.controller_type);
 
     // Axis positions — update Jog/Teach tab and drive URDF joints.
+    state.unhomedAxes = unhomedAxes(data);
+    showUnhomedNote(state.unhomedAxes);
     if (data.positions) {
+        const readout = (el, axis, value) => {
+            if (!el) return;
+            const unknown = state.unhomedAxes.includes(axis);
+            el.textContent = unknown ? 'not homed' : value.toFixed(3);
+            el.title = unknown
+                ? 'This axis has not been homed since the instrument was switched on, so it has no real position. Press Initialize.'
+                : '';
+            el.style.opacity = unknown ? '0.6' : '';
+        };
         for (const [axis, value] of Object.entries(data.positions)) {
             state.positions[axis] = value;
-            const el = document.getElementById(`pos-${axis.toLowerCase()}`);
-            if (el) el.textContent = value.toFixed(3);
+            readout(document.getElementById(`pos-${axis.toLowerCase()}`), axis, value);
         }
         // Mirror G and Zg values on the Gripper tab
-        const g2 = document.getElementById('pos-g2');
-        const zg2 = document.getElementById('pos-zg2');
-        if (g2 && data.positions.G !== undefined) g2.textContent = data.positions.G.toFixed(3);
-        if (zg2 && data.positions.Zg !== undefined) zg2.textContent = data.positions.Zg.toFixed(3);
+        if (data.positions.G !== undefined) readout(document.getElementById('pos-g2'), 'G', data.positions.G);
+        if (data.positions.Zg !== undefined) readout(document.getElementById('pos-zg2'), 'Zg', data.positions.Zg);
     }
 
     // Deck state
@@ -5880,7 +5956,9 @@ function animate() {
     const lerpAlpha = 1 - Math.exp(-MOTION_ANIMATION.smoothingHz * dt);
     for (const axis of Object.keys(state.renderPositions)) {
         const hasMotionTarget = Object.prototype.hasOwnProperty.call(state.motionTargets, axis);
-        const target = hasMotionTarget ? state.motionTargets[axis] : state.positions[axis];
+        const target = hasMotionTarget
+            ? state.motionTargets[axis]
+            : drawnPosition(axis, state.positions, state.unhomedAxes);
         const current = state.renderPositions[axis];
         if (typeof target !== 'number' || typeof current !== 'number') continue;
         const delta = target - current;
