@@ -118,6 +118,24 @@ def head_boxes(positions: dict[str, float], head: dict[str, Any]) -> list[dict[s
     return boxes
 
 
+def tips_box(positions: dict[str, float], head: dict[str, Any], tip_length_mm: float | None) -> dict[str, Any] | None:
+    """The space tips of a given length occupy under the barrels, whether or not tips are there.
+
+    This is where to look to see whether tips are on the head. None when the
+    head cannot be placed or the tip length is not known.
+    """
+    body = head_boxes(positions, {**head, "tips_on": False})
+    if not body or not tip_length_mm or float(tip_length_mm) <= 0:
+        return None
+    pitch = float(head.get("pitch_mm") or 9.0)
+    span_x = (int(head.get("cols") or 12) - 1) * pitch
+    span_y = (int(head.get("rows") or 8) - 1) * pitch
+    x, y = float(positions["X"]), float(positions["Y"])
+    barrel_z = body[0]["lower_mm"][2]
+    return {"lower_mm": [x - pitch / 2, y - pitch / 2, barrel_z - float(tip_length_mm)],
+            "upper_mm": [x + span_x + pitch / 2, y + span_y + pitch / 2, barrel_z]}
+
+
 def expected_scene(bravo: Any) -> dict[str, Any]:
     """Pads and labware as the software believes them to be, plus named points for calibration."""
     boxes: list[dict[str, Any]] = []

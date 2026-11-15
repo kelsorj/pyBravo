@@ -4503,7 +4503,47 @@ document.getElementById('btn-vision-verify')?.addEventListener('click', async ()
         const expected = slot.expected_labware?.name || 'unknown';
         log(`Vision slot ${slot.location}: ${slot.status} for ${expected} (${slot.reason})`, 'info');
     }
+    await logCameraDeckCheck();
 });
+
+// What the positioned cameras make of the deck, compared with the deck model.
+// After a restart or a fault this turns "the software does not know" into "the
+// camera saw this; please confirm". It reports and changes nothing.
+function cameraFindingText(finding) {
+    const place = `Position ${finding.location}`;
+    if (finding.verdict === 'mismatch') {
+        return finding.observed === 'occupied'
+            ? `${place}: the camera sees something there. The deck model has nothing in it.`
+            : `${place}: looks empty to the camera. The deck model has ${finding.expected_label || 'labware'} there.`;
+    }
+    return `${place}: the camera could not check it (${finding.reason || 'no reason given'}).`;
+}
+
+async function logCameraDeckCheck() {
+    let result;
+    try {
+        result = await visionFetch('/api/vision/checks/deck', { method: 'POST' });
+    } catch (error) {
+        log(`Camera deck check did not run: ${error.message}`, 'info');
+        return;
+    }
+    const findings = result.findings || [];
+    const usable = (result.cameras || []).filter((camera) => camera.usable);
+    for (const camera of result.cameras || []) {
+        if (!camera.usable) log(`Camera ${camera.camera} took no part in the deck check: ${camera.reason}.`, 'info');
+    }
+    if (!usable.length) {
+        log('Camera deck check: no camera could look at the deck, so nothing was checked.', 'info');
+        return;
+    }
+    const mismatches = findings.filter((finding) => finding.verdict === 'mismatch');
+    const unknown = findings.filter((finding) => finding.verdict === 'unknown');
+    const agreed = findings.length - mismatches.length - unknown.length;
+    log(`Camera deck check: ${agreed} position(s) as the deck model says, ${mismatches.length} not, ${unknown.length} could not be checked. `
+        + 'The camera sees whether a position is occupied, not what is in it; confirm by looking.',
+        mismatches.length ? 'error' : 'success');
+    for (const finding of [...mismatches, ...unknown]) log(cameraFindingText(finding), mismatches.includes(finding) ? 'error' : 'info');
+}
 
 document.addEventListener('click', async (event) => {
     const target = event.target;

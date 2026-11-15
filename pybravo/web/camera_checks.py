@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -37,6 +38,16 @@ logger = logging.getLogger(__name__)
 POLICIES = ("off", "record", "advise", "require")
 DEFAULT_POLICY = "advise"
 DECK_POLICY_PROPERTY = "deck_check"
+# Checks after individual steps. The Start node's setting applies to every
+# step; a step's own setting overrides it for that step.
+STEP_POLICY_PROPERTY = "step_checks"
+NODE_POLICY_PROPERTY = "camera_check"
+
+# After these steps tips should be on the head, or gone from it.
+TIP_STEPS = {"tips/TipsOn": "present", "tips/TipsOff": "absent"}
+# After these steps the deck has changed, so it is looked at again.
+PLATE_STEPS = frozenset({"plate/PickPlace", "plate/Stack", "plate/Destack", "plate/Mount", "plate/Unmount",
+                         "plate/Delid", "plate/Relid"})
 
 # How tall a space above an empty pad is examined: where a plate would be.
 EMPTY_REGION_HEIGHT_MM = 15.0
@@ -55,6 +66,20 @@ def deck_policy(graph_data: dict[str, Any]) -> str:
     node = start_node(graph_data)
     value = str(((node or {}).get("properties") or {}).get(DECK_POLICY_PROPERTY) or "").strip().lower()
     return value if value in POLICIES else DEFAULT_POLICY
+
+
+def step_policy(graph_data: dict[str, Any], properties: dict[str, Any] | None) -> str:
+    """The policy for a check after one step: the step's own, else the workflow's, else the default."""
+    own = str((properties or {}).get(NODE_POLICY_PROPERTY) or "").strip().lower()
+    if own in POLICIES:
+        return own
+    node = start_node(graph_data)
+    shared = str(((node or {}).get("properties") or {}).get(STEP_POLICY_PROPERTY) or "").strip().lower()
+    return shared if shared in POLICIES else DEFAULT_POLICY
+
+
+def has_step_check(node_type: str) -> bool:
+    return node_type in TIP_STEPS or node_type in PLATE_STEPS
 
 
 def deck_check_request(bravo: Any, positions: dict[str, float] | None = None) -> dict[str, Any]:
@@ -106,6 +131,13 @@ def decide(policy: str, findings: list[dict[str, Any]]) -> str:
 
 def describe(finding: dict[str, Any]) -> str:
     """One finding in words an operator can act on."""
+    if finding.get("check") == "tips_on_head":
+        if finding.get("verdict") == "mismatch":
+            return ("The camera does not see tips on the head." if finding.get("expected") == "present"
+                    else "The camera still sees something under the head where the tips were.")
+        if finding.get("verdict") == "unknown":
+            return f"Tips on the head could not be checked ({finding.get('reason') or 'no reason given'})."
+        return "Tips on the head: as expected."
     place = f"Position {finding.get('location')}"
     expected = finding.get("expected_label") or ("labware" if finding.get("expected") == "occupied" else "nothing")
     if finding.get("verdict") == "mismatch":
@@ -133,31 +165,60 @@ def hold_message(policy: str, findings: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _unknown(check: str, target: str, expected: str, reason: str, **extra: Any) -> dict[str, Any]:
+    return {"check": check, "target": target, "camera": None, "cameras": [], "expected": expected,
+            "expected_label": "", "observed": "unknown", "verdict": "unknown", "confidence": 0.0, "change": None,
+            "region_px": [], "reason": reason, **extra}
+
+
+def step_hold_message(policy: str, task_name: str, findings: list[dict[str, Any]]) -> str:
+    step = task_name.rsplit("/", 1)[-1]
+    lines = [f"After {step}, the camera's view is not what this step should leave."]
+    lines += [describe(finding) for finding in findings if finding.get("verdict") == "mismatch"]
+    unknowns = [describe(finding) for finding in findings if finding.get("verdict") == "unknown"]
+    if policy == "require":
+        lines += unknowns
+        lines.append("This workflow requires this check to pass. Put it right and check again, or stop the run. "
+                     "The step itself has already finished; checking again does not repeat it.")
+    else:
+        if unknowns:
+            lines.append(f"{len(unknowns)} other thing(s) could not be checked.")
+        lines.append("Look at the instrument itself before choosing. The camera can be wrong. "
+                     "The step itself has already finished; checking again does not repeat it.")
+    return "\n".join(lines)
+
+
 class CameraCheckRunner:
     """Runs camera checks for one workflow run and applies the workflow's policy."""
 
     def __init__(self, *, graph_data: dict[str, Any], bravo: Any, client: Callable[[], Any],
-                 save_picture: Callable[[str, bytes], str | None] | None = None) -> None:
+                 save_picture: Callable[[str, bytes], str | None] | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
         self._graph = graph_data
         self._bravo = bravo
         self._client = client
         self._save_picture = save_picture
+        self._clock = clock
         self._count = 0
+        self._before: dict[Any, dict[str, Any]] = {}
 
-    async def _ask(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _ask(self, request: dict[str, Any], path: str = "/checks/deck") -> dict[str, Any]:
         """The vision service's findings, or all-unknown findings when it cannot be reached."""
         try:
-            return await vision_call(self._client().request_json, "/checks/deck", method="POST",
+            return await vision_call(self._client().request_json, path, method="POST",
                                      payload=request, timeout=15.0)
         except Exception as exc:
-            logger.warning("Deck check could not reach the vision service: %s", exc)
-            return {"cameras": [], "error": str(exc), "findings": [{
-                "check": "deck_occupancy", "target": f"deck/{entry['location']}", "location": entry["location"],
-                "camera": None, "cameras": [], "expected": "occupied" if entry["expected_occupied"] else "empty",
-                "expected_label": entry.get("label") or "", "observed": "unknown", "verdict": "unknown",
-                "confidence": 0.0, "change": None, "region_px": [],
-                "reason": "the vision service could not be reached",
-            } for entry in request["locations"]]}
+            logger.warning("A camera check could not reach the vision service: %s", exc)
+            reason = "the vision service could not be reached"
+            if path != "/checks/deck":
+                return {"cameras": [], "error": str(exc), "findings": [
+                    _unknown(request.get("check", "region"), request.get("target", "region"),
+                             request.get("expected", "present"), reason)]}
+            return {"cameras": [], "error": str(exc), "findings": [
+                _unknown("deck_occupancy", f"deck/{entry['location']}",
+                         "occupied" if entry["expected_occupied"] else "empty", reason,
+                         location=entry["location"], expected_label=entry.get("label") or "")
+                for entry in request["locations"]]}
 
     async def _pictures(self, result: dict[str, Any]) -> list[dict[str, Any]]:
         """Keep the picture each camera judged from, so the finding can be looked at."""
@@ -217,3 +278,94 @@ class CameraCheckRunner:
                 return
             # Anything else, including an answer this policy does not offer, stops the run.
             raise OperatorCancelled("The deck check was not accepted, so the run did not start.")
+
+    # -- checks after individual steps ---------------------------------------------
+
+    def _positions(self, executor: Any) -> dict[str, float]:
+        try:
+            return dict(executor._current_positions() or {})
+        except Exception:
+            return {}
+
+    async def before_node(self, executor: Any, node_id: Any, node_type: str, properties: dict[str, Any]) -> None:
+        """Note the moment a step begins, so its result can be compared with how things looked before."""
+        if not has_step_check(node_type) or step_policy(self._graph, properties) == "off":
+            return
+        try:
+            head = vision_scene.head_parameters(self._bravo)
+        except Exception:
+            head = {}
+        self._before[node_id] = {"time": self._clock(), "positions": self._positions(executor), "head": head}
+
+    async def _step_result(self, executor: Any, node_type: str, before: dict[str, Any]) -> dict[str, Any]:
+        """What the cameras make of the state a step should have left."""
+        positions = self._positions(executor)
+        if node_type in PLATE_STEPS:
+            return await self._ask(deck_check_request(self._bravo, positions))
+        expected = TIP_STEPS[node_type]
+        try:
+            head = vision_scene.head_parameters(self._bravo)
+        except Exception:
+            head = {}
+        # Tips just picked up are measured by the tips now on the head; tips
+        # just ejected by the ones that were on it before.
+        length = (head if expected == "present" else before["head"]).get("attached_tip_length_mm")
+        region = vision_scene.tips_box(positions, head, length)
+        if region is None:
+            why = ("the head has no known position" if not vision_scene.head_boxes(positions, head)
+                   else "the tip length is not known, so there is nowhere to look")
+            return {"cameras": [], "findings": [_unknown("tips_on_head", "head/tips", expected, why)]}
+        earlier = [box for box in vision_scene.head_boxes(before["positions"], before["head"])]
+        earlier_tips = vision_scene.tips_box(before["positions"], before["head"],
+                                             before["head"].get("attached_tip_length_mm") or length)
+        if earlier_tips is not None:
+            earlier.append(earlier_tips)
+        request = {
+            "check": "tips_on_head", "target": "head/tips", "label": "tips", "expected": expected,
+            "region": region, "reference_at": before["time"],
+            "exclude_boxes": [{"lower_mm": box["lower_mm"], "upper_mm": box["upper_mm"]}
+                              for box in vision_scene.head_boxes(positions, {**head, "tips_on": False})],
+            "reference_exclude_boxes": [{"lower_mm": box["lower_mm"], "upper_mm": box["upper_mm"]} for box in earlier],
+        }
+        return await self._ask(request, "/checks/region")
+
+    async def after_node(self, executor: Any, node_id: Any, node_type: str, properties: dict[str, Any],
+                         result: Any = None) -> None:
+        """Look at what a finished step left. Returns to let the run go on; raises to stop it."""
+        before = self._before.pop(node_id, None)
+        if before is None:
+            return
+        policy = step_policy(self._graph, properties)
+        while True:
+            self._count += 1
+            try:
+                outcome = await self._step_result(executor, node_type, before)
+            except Exception as exc:
+                # A fault in the check itself is "could not be checked", never a pass.
+                logger.exception("The camera check after %s failed", node_type)
+                outcome = {"cameras": [], "findings": [
+                    _unknown("step", f"step/{node_id}", "", f"the check itself failed: {exc}")]}
+            findings = list(outcome.get("findings") or [])
+            decision = decide(policy, findings)
+            pictures = await self._pictures(outcome)
+            await executor._emit({
+                "type": "workflow:check", "check": "step", "node_id": node_id, "task_name": node_type,
+                "policy": policy, "decision": decision, "summary": summarise(findings), "findings": findings,
+                "pictures": pictures, "cameras": outcome.get("cameras") or [], "attempt": self._count,
+            })
+            if decision == "pass":
+                return
+            choices = ["retry", "abort"] if policy == "require" else ["continue", "retry", "abort"]
+            answer = (await executor.request_hold({
+                "check": "step", "policy": policy, "node_id": node_id, "task_name": node_type,
+                "message": step_hold_message(policy, node_type, findings), "findings": findings,
+                "pictures": pictures, "choices": choices,
+            })).strip().lower()
+            if answer == "retry":
+                continue
+            if answer == "continue" and policy != "require":
+                await executor._emit({"type": "workflow:check_override", "check": "step", "node_id": node_id,
+                                      "policy": policy, "summary": summarise(findings)})
+                return
+            raise OperatorCancelled(f"The check after {node_type.rsplit('/', 1)[-1]} was not accepted, "
+                                    "so the run stopped there.")

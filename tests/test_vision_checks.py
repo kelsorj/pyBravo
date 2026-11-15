@@ -7,7 +7,6 @@ and when it cannot see, it says unknown instead of passing.
 """
 
 import numpy as np
-import pytest
 
 from pybravo.vision import checks
 from tests.fakes import render
@@ -174,3 +173,106 @@ def test_pictures_decode_and_rubbish_does_not():
     picture = render.render(ABOVE, scene((5,)))
     assert checks.decode(render.jpeg(picture)).shape == picture.shape
     assert checks.decode(b"not a picture") is None
+
+
+# -- is something on the head that was not there before the step -------------------
+
+from pybravo.web import vision_scene  # noqa: E402
+
+HEAD = {"rows": 8, "cols": 12, "pitch_mm": 9.0, "teach_tip_length_mm": 50.0, "tips_on": False,
+        "attached_tip_length_mm": None}
+TIP_LENGTH = 46.0
+# Level with the tips, in front of the deck: the view a side camera has.
+SIDE_ON = camera_at(eye=(180.0, 620.0, DECK_Z + 70.0), target=(180.0, 100.0, DECK_Z + 60.0), focal=600.0)
+
+
+def head_at(location, lift=30.0):
+    """Axis positions with the A1 teach-tip end ``lift`` mm above the plate pad at a location."""
+    tx, ty = teachpoint(location)
+    return {"X": tx, "Y": ty, "Z": -(DECK_Z + lift)}
+
+
+def head_scene(positions, tips):
+    (body,) = vision_scene.head_boxes(positions, HEAD)
+    boxes = scene((8,)) + [render.box(body["lower_mm"], body["upper_mm"], render.HEAD_COLOUR)]
+    if tips:
+        region = vision_scene.tips_box(positions, HEAD, TIP_LENGTH)
+        boxes.append(render.box(region["lower_mm"], region["upper_mm"], tips, texture=True))
+    return boxes
+
+
+PALE_TIPS = (200, 205, 210)          # stand out against the dark room behind
+DARK_TIPS = (48, 42, 38)             # almost the colour of what is behind them
+
+
+def tips_check(expected, tips_now, before=1, after=8, tell_about_head=True, **picture):
+    if tips_now is True:
+        tips_now = PALE_TIPS
+    then, now = head_at(before), head_at(after)
+    reference = render.render(SIDE_ON, head_scene(then, tips=False))
+    current = render.render(SIDE_ON, head_scene(now, tips=tips_now), **picture)
+    return checks.check_region(
+        camera="side", matrix=SIDE_ON.matrix.tolist(), reference=reference, current=current,
+        region=vision_scene.tips_box(now, HEAD, TIP_LENGTH), expected=expected, check="tips_on_head",
+        target="head/tips", label="tips",
+        exclude_boxes=vision_scene.head_boxes(now, HEAD) if tell_about_head else [],
+        # Where the head, and anything hanging under it, was in the earlier picture.
+        reference_exclude_boxes=vision_scene.head_boxes(then, HEAD) + [vision_scene.tips_box(then, HEAD, TIP_LENGTH)])
+
+
+def test_tips_that_should_be_on_the_head_are_seen_or_missed():
+    there = tips_check("present", tips_now=True, noise=3.0, brightness=0.9)
+    assert there["observed"] == "present" and there["verdict"] == "ok" and there["check"] == "tips_on_head"
+    missing = tips_check("present", tips_now=False, noise=3.0)
+    assert missing["observed"] == "absent" and missing["verdict"] == "mismatch"
+
+
+def test_tips_that_should_have_gone_are_seen_to_be_gone_or_still_there():
+    gone = tips_check("absent", tips_now=False, noise=3.0, shift=(1.0, 0.5))
+    assert gone["observed"] == "absent" and gone["verdict"] == "ok"
+    stuck = tips_check("absent", tips_now=True)
+    assert stuck["observed"] == "present" and stuck["verdict"] == "mismatch"
+
+
+def test_the_head_itself_is_not_mistaken_for_tips():
+    """The head arrives with the tips. Told where the head is, the check looks only at the space under it."""
+    bare = tips_check("absent", tips_now=False)
+    assert bare["verdict"] == "ok"
+    assert bare["change"] < checks.SAME_BELOW
+
+
+def test_tips_the_colour_of_what_is_behind_them_are_missed():
+    """A known weakness, pinned so it is not forgotten: no contrast, no detection.
+
+    Dark tips in front of a dark room read as "nothing there". This is why the
+    tip zone wants a plain, lit backdrop. If this starts passing as "present",
+    the method has improved and the documentation should say so.
+    """
+    unseen = tips_check("present", tips_now=DARK_TIPS)
+    assert unseen["observed"] != "present"
+
+
+def test_a_before_picture_that_already_had_the_head_there_cannot_be_compared():
+    stayed = tips_check("present", tips_now=True, before=8, after=8)
+    assert stayed["verdict"] == "unknown" and "already there" in stayed["reason"]
+
+
+def test_tips_out_of_the_cameras_view_are_unknown():
+    now = head_at(8)
+    region = vision_scene.tips_box(now, HEAD, TIP_LENGTH)
+    picture = render.render(SIDE_ON, head_scene(now, tips=PALE_TIPS))
+    away = camera_at(eye=(180.0, 620.0, DECK_Z + 70.0), target=(2000.0, 620.0, DECK_Z + 60.0))
+    finding = checks.check_region(camera="side", matrix=away.matrix.tolist(), reference=picture, current=picture,
+                                  region=region, expected="present", check="tips_on_head", target="head/tips")
+    assert finding["verdict"] == "unknown" and ("outside the picture" in finding["reason"]
+                                                or "behind the camera" in finding["reason"])
+
+
+def test_where_tips_would_be_follows_the_head_and_the_tip_length():
+    positions = {"X": 100.0, "Y": 40.0, "Z": 120.0}
+    region = vision_scene.tips_box(positions, HEAD, 46.0)
+    assert region == {"lower_mm": [95.5, 35.5, -70.0 - 46.0], "upper_mm": [100.0 + 99.0 + 4.5, 40.0 + 63.0 + 4.5, -70.0]}
+    for unknown in (None, 0, -5):
+        assert vision_scene.tips_box(positions, HEAD, unknown) is None
+    assert vision_scene.tips_box({"X": 1.0}, HEAD, 46.0) is None
+    assert vision_scene.tips_box(positions, {**HEAD, "teach_tip_length_mm": None}, 46.0) is None

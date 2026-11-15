@@ -210,7 +210,8 @@ def test_the_designer_holds_on_a_check_and_sets_the_policy_on_the_start_step():
     assert "data.type === 'workflow:check_hold'" in note and "showCheckHold(" in note
     # Stopping the run from the dialog is a cancel, never an empty "continue".
     assert "cancelled: choice === 'abort'" in note
-    assert "if (node.type === 'flow/Start') {" in designer and "renderStartChecksCard(body, node);" in designer
+    assert "if (node.type === 'flow/Start' && typeof renderStartChecksCard === 'function') {" in designer
+    assert "renderStartChecksCard(body, node);" in designer
     card = designer.split("function renderStartChecksCard(body, node) {", 1)[1].split("\n}\n", 1)[0]
     assert "node.properties.deck_check = select.value;" in card and "markActiveDirty();" in card
 
@@ -242,3 +243,74 @@ def test_a_run_record_shows_each_check_what_it_decided_and_whether_it_was_run_an
     page = (ROOT / "frontend" / "runs.html").read_text(encoding="utf-8")
     assert "for (const check of view.checks) steps.append(renderCheck(check, record.id));" in page
     assert "Held, then run anyway by the operator" in page
+
+
+# -- checks after steps -----------------------------------------------------------
+
+
+@needs_node
+def test_a_check_after_a_step_is_named_for_the_step_and_shown_with_it():
+    assert _evidence("data.map(evidence.describeCheck)", [
+        {"check": "step", "task_name": "tips/TipsOn", "policy": "advise", "summary": {"ok": 0, "mismatch": 1}},
+        {"check": "step", "task_name": "plate/PickPlace", "policy": "record", "summary": {"ok": 9}},
+    ]) == [
+        "Camera check after TipsOn (advise): 1 not as expected.",
+        "Camera check after PickPlace (record): 9 as expected.",
+    ]
+    assert _evidence("data.map(evidence.describeFinding)", [
+        {"check": "tips_on_head", "verdict": "mismatch", "expected": "present"},
+        {"check": "tips_on_head", "verdict": "mismatch", "expected": "absent"},
+        {"check": "tips_on_head", "verdict": "unknown", "reason": "most of it is outside the picture"},
+        {"check": "tips_on_head", "verdict": "ok", "expected": "present"},
+    ]) == [
+        "The camera does not see tips on the head.",
+        "The camera still sees something under the head where the tips were.",
+        "Tips on the head could not be checked (most of it is outside the picture).",
+        "Tips on the head: as expected.",
+    ]
+    events = [
+        {"type": "workflow:check", "run_seq": 1, "run_time": 1.0, "check": "deck", "policy": "advise",
+         "decision": "pass", "summary": {"ok": 9}, "findings": []},
+        {"type": "workflow:node_start", "run_seq": 2, "run_time": 2.0, "node_id": 3, "task_name": "tips/TipsOn"},
+        {"type": "workflow:check", "run_seq": 3, "run_time": 9.0, "check": "step", "node_id": 3,
+         "task_name": "tips/TipsOn", "policy": "advise", "decision": "hold", "summary": {"mismatch": 1},
+         "findings": [{"check": "tips_on_head", "verdict": "mismatch", "expected": "present"}]},
+        {"type": "workflow:check_override", "run_seq": 4, "run_time": 20.0, "check": "step", "node_id": 3},
+        {"type": "workflow:node_complete", "run_seq": 5, "run_time": 20.1, "node_id": 3, "status": "ok"},
+    ]
+    view = _evidence("evidence.stepsFromEvents(data)", events)
+    assert [check["check"] for check in view["checks"]] == ["deck"] and view["checks"][0]["overridden"] is False
+    (step_check,) = view["steps"][0]["checks"]
+    assert step_check["decision"] == "hold" and step_check["overridden"] is True
+    assert step_check["taskName"] == "tips/TipsOn"
+
+
+@needs_node
+def test_the_steps_offered_a_check_are_the_ones_the_server_checks():
+    from pybravo.web import camera_checks
+
+    offered = set(_evidence("Object.keys(evidence.STEP_CHECKS)"))
+    assert offered == set(camera_checks.TIP_STEPS) | set(camera_checks.PLATE_STEPS)
+    choices = [choice["value"] for choice in _evidence("evidence.STEP_CHECK_CHOICES")]
+    assert choices == ["", *camera_checks.POLICIES]
+
+
+def test_the_designer_sets_step_checks_for_the_workflow_and_for_one_step():
+    designer = (ROOT / "frontend" / "designer.html").read_text(encoding="utf-8")
+    start = designer.split("function renderStartChecksCard(body, node) {", 1)[1].split("\n}\n", 1)[0]
+    assert "node.properties.step_checks = stepSelect.value;" in start
+    step = designer.split("function renderStepCheckCard(body, node) {", 1)[1].split("\n}\n", 1)[0]
+    # "As the workflow says" removes the step's own setting instead of storing an empty one.
+    assert "else delete node.properties.camera_check;" in step
+    assert "'camera_check'," in designer.split("const HIDDEN_PROPS = new Set([", 1)[1][:600]
+    page = (ROOT / "frontend" / "runs.html").read_text(encoding="utf-8")
+    assert "for (const check of step.checks || [])" in page
+
+
+def test_the_control_panel_reports_what_the_cameras_see_without_changing_anything():
+    main = (ROOT / "frontend" / "src" / "main.js").read_text(encoding="utf-8")
+    report = main.split("async function logCameraDeckCheck() {", 1)[1].split("\n}\n", 1)[0]
+    assert "'/api/vision/checks/deck'" in report and "nothing was checked" in report
+    assert "confirm by looking" in report
+    # It only reads: the one request it makes is the check itself.
+    assert report.count("visionFetch(") == 1 and "apiCall(" not in report and "fetch(`" not in report

@@ -876,9 +876,13 @@ During a run the same check is announced as events on `/ws/state` and kept in th
 
 | Event | Fields |
 |---|---|
-| `workflow:check` | `check`, `policy` (`record`, `advise` or `require`), `decision` (`pass` or `hold`), `summary` (counts of `ok`, `mismatch`, `unknown`), `findings`, `pictures` (`{camera, file}` in the run's folder), `attempt` |
+| `workflow:check` | `check` (`deck` before the run, `step` after a step, then with `node_id` and `task_name`), `policy` (`record`, `advise` or `require`), `decision` (`pass` or `hold`), `summary` (counts of `ok`, `mismatch`, `unknown`), `findings`, `pictures` (`{camera, file}` in the run's folder), `attempt` |
 | `workflow:check_hold` | The run is waiting: `request_id`, `message`, `findings`, `pictures`, `choices` (`continue`, `retry`, `abort`; `continue` is never offered under `require`) |
 | `workflow:check_override` | The operator chose to run anyway |
+
+After Tips On and Tips Off the finding is `{check: "tips_on_head", target: "head/tips", expected:
+"present" | "absent", observed, verdict, ...}`: the space under the head compared with the same space
+just before the step. After a plate move the findings are the deck check's.
 
 Answer a hold with `POST /api/user_prompt_response`: `{"request_id", "value": "retry"}` or
 `"continue"`, or `{"request_id", "cancelled": true}` to stop the run. `GET /api/workflows/pending-hold`

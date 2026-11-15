@@ -176,6 +176,11 @@
         card.append(box);
       }
       for (const clip of step.clips) card.append(renderClip(clip, runId));
+      for (const check of step.checks || []) {
+        const inner = renderCheck(check, runId);
+        inner.style.marginTop = '10px';
+        card.append(inner);
+      }
       return card;
     }
 

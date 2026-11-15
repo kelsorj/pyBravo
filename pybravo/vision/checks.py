@@ -197,6 +197,63 @@ def check_deck(*, camera: str, matrix: Any, reference: np.ndarray, current: np.n
     return findings
 
 
+def check_region(*, camera: str, matrix: Any, reference: np.ndarray, current: np.ndarray, region: dict[str, Any],
+                 expected: str, check: str, target: str, label: str = "",
+                 exclude_boxes: list[dict[str, Any]] | None = None,
+                 reference_exclude_boxes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Whether something is now in a region of space that was clear in an earlier picture.
+
+    ``reference`` is a picture from the same camera taken when the region was
+    known to be clear, such as just before the step that should have put
+    something there. ``expected`` is ``present`` or ``absent``. The answer is
+    ``unknown`` whenever the two pictures cannot fairly be compared: the region
+    is out of view, or something else (``exclude_boxes`` now,
+    ``reference_exclude_boxes`` then) covers too much of it.
+    """
+    finding = {
+        "check": check, "target": target, "camera": camera, "expected": expected, "expected_label": label,
+        "observed": "unknown", "verdict": "unknown", "confidence": 0.0, "reason": "", "change": None, "region_px": [],
+    }
+    height, width = current.shape[:2]
+    shape = projection.project_box(matrix, region["lower_mm"], region["upper_mm"])
+    if shape is None:
+        finding["reason"] = "it is behind the camera"
+        return finding
+    outline = shape["outline"]
+    finding["region_px"] = [[round(x, 1), round(y, 1)] for x, y in outline]
+    if projection.visible_fraction(outline, width, height) < MIN_VISIBLE_FRACTION:
+        finding["reason"] = "most of it is outside the picture"
+        return finding
+    mask = polygon_mask((height, width), outline)
+    whole = int((mask > 0).sum())
+    for boxes, why in ((reference_exclude_boxes, "the head was already there in the earlier picture"),
+                       (exclude_boxes, "something is in the way")):
+        covered = np.zeros((height, width), np.uint8)
+        for item in boxes or []:
+            other = projection.project_box(matrix, item["lower_mm"], item["upper_mm"])
+            if other is not None:
+                covered |= polygon_mask((height, width), other["outline"])
+        mask[covered > 0] = 0
+        if whole == 0 or int((mask > 0).sum()) / whole < MIN_UNHIDDEN_FRACTION:
+            finding["reason"] = why
+            return finding
+    comparison = compare_region(reference, current, mask)
+    if comparison.change is None:
+        finding["reason"] = comparison.reason
+        return finding
+    finding["change"] = round(comparison.change, 3)
+    finding["confidence"] = round(_confidence(comparison.change), 3)
+    if comparison.change <= SAME_BELOW:
+        finding["observed"] = "absent"
+    elif comparison.change >= DIFFERENT_ABOVE:
+        finding["observed"] = "present"
+    else:
+        finding["reason"] = "the picture changed there, but not clearly"
+        return finding
+    finding["verdict"] = "ok" if finding["observed"] == expected else "mismatch"
+    return finding
+
+
 def combine_findings(per_camera: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """One finding per target from several cameras' findings.
 

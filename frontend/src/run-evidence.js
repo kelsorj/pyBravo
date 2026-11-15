@@ -69,6 +69,7 @@ export function stepsFromEvents(events) {
     const loose = [];           // pictures and clips that belong to no step
     const latestByNode = new Map();
     let current = null;
+    let lastCheck = null;
     let error = null;
     let started = null;
     let ended = null;
@@ -91,7 +92,7 @@ export function stepsFromEvents(events) {
                 current = {
                     nodeId: event.node_id, taskName: event.task_name || '', startSeq: event.run_seq,
                     endSeq: null, startTime: time, endTime: null, status: 'running', error: '',
-                    pictures: [], incidents: [], clips: [], warnings: [],
+                    pictures: [], incidents: [], clips: [], warnings: [], checks: [],
                 };
                 steps.push(current);
                 latestByNode.set(event.node_id, current);
@@ -153,16 +154,21 @@ export function stepsFromEvents(events) {
                 }
                 break;
             }
-            case 'workflow:check':
-                checks.push({
+            case 'workflow:check': {
+                const check = {
                     check: event.check, policy: event.policy, decision: event.decision, attempt: event.attempt || 1,
                     summary: event.summary || {}, findings: event.findings || [], pictures: event.pictures || [],
-                    time, overridden: false,
-                });
+                    taskName: event.task_name || '', nodeId: event.node_id, time, overridden: false,
+                };
+                // A check after a step belongs to that step; the deck check belongs to the run.
+                const step = event.check === 'step' ? latestByNode.get(event.node_id) : null;
+                (step ? step.checks : checks).push(check);
+                lastCheck = check;
                 break;
+            }
             case 'workflow:check_override':
                 // The operator looked and chose to run anyway.
-                if (checks.length) checks[checks.length - 1].overridden = true;
+                if (lastCheck) lastCheck.overridden = true;
                 break;
             case 'workflow:evidence_gap':
                 gaps.push({ camera: event.camera, reason: String(event.reason || ''), from: time, to: null });
@@ -402,6 +408,24 @@ export function createClipPlayer(container, { apiBase, runId, file }) {
 
 // ── Camera checks ────────────────────────────────────────────────────
 
+// Choices for one step's own setting: the workflow's, or one of the four.
+export const STEP_CHECK_CHOICES = [
+    { value: '', label: 'As the workflow says' },
+    { value: 'off', label: 'Off' },
+    { value: 'record', label: 'Record only' },
+    { value: 'advise', label: 'Advise' },
+    { value: 'require', label: 'Require' },
+];
+
+// Steps a camera can look at afterwards, and what it looks for.
+export const STEP_CHECKS = {
+    'tips/TipsOn': 'that tips are on the head',
+    'tips/TipsOff': 'that the tips have gone from the head',
+    'plate/PickPlace': 'the deck again', 'plate/Stack': 'the deck again', 'plate/Destack': 'the deck again',
+    'plate/Mount': 'the deck again', 'plate/Unmount': 'the deck again', 'plate/Delid': 'the deck again',
+    'plate/Relid': 'the deck again',
+};
+
 export const DECK_CHECK_POLICIES = [
     { value: 'off', label: 'Off', detail: 'The cameras are not asked.' },
     { value: 'record', label: 'Record only', detail: 'The check is made and kept with the run. It never holds the run.' },
@@ -421,11 +445,21 @@ export function describeCheck(event) {
     if (summary.unknown) parts.push(`${summary.unknown} could not be checked`);
     if (summary.ok) parts.push(`${summary.ok} as expected`);
     const what = parts.length ? parts.join(', ') : 'nothing was checked';
-    return `Camera deck check (${event.policy}): ${what}.`;
+    const name = event.check === 'step' ? `Camera check after ${taskLabel(event.taskName || event.task_name)}`
+        : 'Camera deck check';
+    return `${name} (${event.policy}): ${what}.`;
 }
 
-// What a finding says, for the list in the hold dialog.
+// What a finding says, in words an operator can act on.
 export function describeFinding(finding) {
+    if (finding.check === 'tips_on_head') {
+        if (finding.verdict === 'mismatch') {
+            return finding.expected === 'present' ? 'The camera does not see tips on the head.'
+                : 'The camera still sees something under the head where the tips were.';
+        }
+        if (finding.verdict === 'unknown') return `Tips on the head could not be checked (${finding.reason || 'no reason given'}).`;
+        return 'Tips on the head: as expected.';
+    }
     const place = `Position ${finding.location}`;
     if (finding.verdict === 'mismatch') {
         return finding.observed === 'occupied'
@@ -441,7 +475,7 @@ export function findingsToShow(findings) {
     const order = { mismatch: 0, unknown: 1, ok: 2 };
     return [...(findings || [])]
         .filter((finding) => finding.verdict !== 'ok')
-        .sort((a, b) => (order[a.verdict] - order[b.verdict]) || (a.location - b.location));
+        .sort((a, b) => (order[a.verdict] - order[b.verdict]) || ((a.location || 0) - (b.location || 0)));
 }
 
 // A picture a check judged from, with each position it looked at outlined:
@@ -537,7 +571,7 @@ export function showCheckHold({ apiBase, event, onAnswer }) {
 if (typeof window !== 'undefined') {
     window.PyBravoRunEvidence = {
         runFileUrl, formatClock, statusLabel, taskLabel, describeRun, stepsFromEvents, describeOffset, phaseLabel,
-        pictureLabel, DECK_CHECK_POLICIES, describeCheck, describeFinding, findingsToShow, checkPicture, showCheckHold,
+        pictureLabel, STEP_CHECK_CHOICES, STEP_CHECKS, DECK_CHECK_POLICIES, describeCheck, describeFinding, findingsToShow, checkPicture, showCheckHold,
         showPicture, pictureTile, createEvidenceStrip, createClipPlayer, VIEW_EVENT_TYPES,
     };
 }

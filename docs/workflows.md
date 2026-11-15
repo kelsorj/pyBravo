@@ -394,6 +394,34 @@ position with its own picture of the empty deck. The answer for a position is
 The setting is part of the workflow, so a protocol approval covers it:
 changing it changes the approved workflow.
 
+**Checks after steps.** The same four settings apply to checks made after
+individual steps. On the Start step, **Camera checks after tip and plate steps**
+sets them for the whole workflow; any tip or plate step can have its own
+setting, which wins for that step.
+
+| After | The camera looks at | It can tell you |
+|---|---|---|
+| Tips On | The space under the head where the tips should now be, compared with the same space just before the step | The pickup left nothing on the head |
+| Tips Off | The same space, where the tips were | Something is still hanging under the head |
+| Pick/Place, Stack, Destack, Mount, Unmount, Delid, Relid | The whole deck again | A plate is not where the move should have left it, or the place it left still looks occupied |
+
+A hold after a step comes when the step has already finished and before the
+next one begins. **Check again** looks again; it does not repeat the step.
+**Run anyway** carries on with the next step. **Stop the run** ends it there.
+
+What step checks cannot do:
+
+- See tips that look like what is behind them. Clear or dark tips in front of a
+  dark room read as "nothing there". Put a plain, lit backdrop behind the tip
+  zone, or expect false alarms after Tips On.
+- Count tips, or see a single missing one. The check is all or nothing.
+- Compare with "before" when the step took longer than about half a minute:
+  the earlier picture is no longer held, and the answer is "could not be
+  checked".
+- See under the head from above. Tips need a camera at the side.
+- Watch a move as it happens. A tip box that lifts with the head is only
+  noticed, if at all, after the step.
+
 **What it needs.** For a camera to take part it must have a solved position and
 an empty-deck picture newer than that position (both on the Vision Calibration
 page; see [hardware setup](hardware-setup.md)), and it must be delivering
@@ -420,8 +448,13 @@ closed or reloaded while a run is held, opening the Designer again brings the
 question back.
 
 Each check, its findings, the picture it judged from and the operator's choice
-are kept in [the record of the run](#the-record-of-a-run). To try the check
-without a run, use **Check Deck Now** on the Vision Calibration page.
+are kept in [the record of the run](#the-record-of-a-run). To try the deck
+check without a run, use **Check Deck Now** on the Vision Calibration page.
+
+**After a restart or a fault.** The control panel's **Verify Deck Setup** button
+(Config tab) also asks the positioned cameras what they see and lists every
+position that differs from the deck model. It changes nothing: it tells you what
+the camera saw so you can confirm or correct the deck model yourself.
 
 ## The record of a run
 

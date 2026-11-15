@@ -1038,6 +1038,18 @@ class WorkflowExecutor:
         finally:
             self._user_prompts.pop(request_id, None)
 
+    def _camera_checks_apply(self) -> bool:
+        """Camera checks belong to real runs: never to a simulation or a preview."""
+        return self._run_checks is not None and not self._physical_simulation and not self._preview_animation
+
+    async def _checks_before_node(self, node_id: Any, node_type: str, properties: dict[str, Any]) -> None:
+        if self._camera_checks_apply():
+            await self._run_checks.before_node(self, node_id, node_type, properties)
+
+    async def _checks_after_node(self, node_id: Any, node_type: str, properties: dict[str, Any], result: Any) -> None:
+        if self._camera_checks_apply():
+            await self._run_checks.after_node(self, node_id, node_type, properties, result)
+
     async def request_hold(self, payload: dict[str, Any]) -> str:
         """Hold the run for an operator's decision on a camera check.
 
@@ -1786,6 +1798,7 @@ class WorkflowExecutor:
         result: Any = None
         if method_name:
             params = _build_task_params(node_type, properties)
+            await self._checks_before_node(node_id, node_type, properties)
             try:
                 method = getattr(self.bravo, method_name, None)
                 if method:
@@ -1918,6 +1931,11 @@ class WorkflowExecutor:
         elif self._strict_validation:
             raise ValueError(f"Unsupported workflow node: {node_type}")
 
+        if method_name:
+            # The step has finished. A camera check here can hold the run
+            # before the next step, or let the operator stop it; it cannot
+            # undo or repeat this one.
+            await self._checks_after_node(node_id, node_type, properties, result)
         await self._emit({"type": "workflow:node_complete", "node_id": node_id, "status": "ok"})
 
         # Brief pause so the frontend can see node transitions in simulation

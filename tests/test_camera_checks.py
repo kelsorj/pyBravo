@@ -306,3 +306,240 @@ async def test_a_hold_stays_answerable_for_a_page_that_arrives_late():
         assert (await server.pending_workflow_hold()) == {"hold": None}
     finally:
         server._active_workflow_executor = previous
+
+
+# -- checks after individual steps ---------------------------------------------------
+
+from pybravo.web.camera_checks import step_policy  # noqa: E402
+
+
+def tips_finding(verdict, expected="present", reason=""):
+    observed = {"ok": expected, "mismatch": "absent" if expected == "present" else "present"}.get(verdict, "unknown")
+    return {"check": "tips_on_head", "target": "head/tips", "expected": expected, "observed": observed,
+            "verdict": verdict, "reason": reason}
+
+
+class TipBravo:
+    """Just enough of a Bravo for the runner: a head with a teach-tip length, and tips that come and go."""
+
+    def __init__(self):
+        from pybravo.bravo import Bravo
+
+        self._real = Bravo(mode="simulation")
+        self._real.profile.head.teach_tip_length_mm = 50.0
+        self._tips_on_head = False
+        self._attached_tip_length_mm = None
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def step_runner(vision, bravo, start_policy=None, clock=lambda: 500.0):
+    data = graph()
+    if start_policy is not None:
+        data["nodes"][0]["properties"]["step_checks"] = start_policy
+    return CameraCheckRunner(graph_data=data, bravo=bravo, client=lambda: vision, clock=clock)
+
+
+def test_a_steps_own_setting_wins_then_the_workflows_then_the_default():
+    data = graph()
+    assert step_policy(data, {}) == "advise" and step_policy(data, None) == "advise"
+    data["nodes"][0]["properties"]["step_checks"] = "record"
+    assert step_policy(data, {}) == "record"
+    assert step_policy(data, {"camera_check": "require"}) == "require"
+    assert step_policy(data, {"camera_check": "nonsense"}) == "record"
+    # The deck check before the run has its own setting and is not changed by this one.
+    assert deck_policy(data) == "advise"
+
+
+async def test_steps_with_nothing_to_look_at_are_left_alone_and_off_means_off():
+    vision = Vision(OK)
+    run = Run()
+    checks = step_runner(vision, TipBravo())
+    for node_type in ("liquid/Aspirate", "system/Home", "sensor/ReadBarcode"):
+        await checks.before_node(run, 3, node_type, {})
+        await checks.after_node(run, 3, node_type, {})
+    await checks.before_node(run, 4, "tips/TipsOn", {"camera_check": "off"})
+    await checks.after_node(run, 4, "tips/TipsOn", {"camera_check": "off"})
+    assert vision.requests == [] and run.events == [] and run.holds == []
+
+
+async def test_after_a_pickup_the_space_under_the_head_is_compared_with_before_the_step():
+    bravo = TipBravo()
+    vision = Vision([tips_finding("ok")])
+    run = Run()
+    checks = step_runner(vision, bravo)
+    await checks.before_node(run, 3, "tips/TipsOn", {})
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 46.0          # the pickup happens
+    await checks.after_node(run, 3, "tips/TipsOn", {})
+
+    path, request = next(item for item in vision.requests if item[0] == "/checks/region")
+    assert request["expected"] == "present" and request["check"] == "tips_on_head"
+    assert request["reference_at"] == 500.0                                  # the moment the step began
+    region = request["region"]
+    assert region["upper_mm"][2] - region["lower_mm"][2] == pytest.approx(46.0)
+    assert len(request["exclude_boxes"]) == 1                                # the head itself, now
+    assert len(request["reference_exclude_boxes"]) >= 1                      # and where it was before
+    (event,) = run.events
+    assert event["check"] == "step" and event["task_name"] == "tips/TipsOn" and event["decision"] == "pass"
+    assert run.holds == []
+
+
+async def test_after_an_eject_it_looks_where_the_tips_that_were_on_the_head_had_been():
+    bravo = TipBravo()
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 39.0
+    vision = Vision([tips_finding("ok", expected="absent")])
+    checks = step_runner(vision, bravo)
+    run = Run()
+    await checks.before_node(run, 5, "tips/TipsOff", {})
+    bravo._tips_on_head, bravo._attached_tip_length_mm = False, None           # the eject happens
+    await checks.after_node(run, 5, "tips/TipsOff", {})
+    _, request = next(item for item in vision.requests if item[0] == "/checks/region")
+    assert request["expected"] == "absent"
+    assert request["region"]["upper_mm"][2] - request["region"]["lower_mm"][2] == pytest.approx(39.0)
+
+
+async def test_a_failed_pickup_holds_the_run_after_the_step_under_advice():
+    bravo = TipBravo()
+    run = Run("continue")
+    checks = step_runner(Vision([tips_finding("mismatch")]), bravo)
+    await checks.before_node(run, 3, "tips/TipsOn", {})
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 46.0
+    await checks.after_node(run, 3, "tips/TipsOn", {})
+    (hold,) = run.holds
+    assert hold["choices"] == ["continue", "retry", "abort"] and hold["node_id"] == 3
+    assert "After TipsOn" in hold["message"] and "does not see tips on the head" in hold["message"]
+    assert "does not repeat it" in hold["message"]          # checking again looks again; it does not redo the step
+    assert [event["type"] for event in run.events] == ["workflow:check", "workflow:check_override"]
+
+    run = Run("abort")
+    checks = step_runner(Vision([tips_finding("mismatch")]), bravo)
+    await checks.before_node(run, 3, "tips/TipsOn", {})
+    with pytest.raises(OperatorCancelled, match="stopped there"):
+        await checks.after_node(run, 3, "tips/TipsOn", {})
+
+
+async def test_record_never_holds_a_step_and_require_holds_on_what_it_could_not_see():
+    bravo = TipBravo()
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 46.0
+    run = Run()
+    checks = step_runner(Vision([tips_finding("mismatch")]), bravo, start_policy="record")
+    await checks.before_node(run, 3, "tips/TipsOn", {})
+    await checks.after_node(run, 3, "tips/TipsOn", {})
+    assert run.holds == [] and run.events[0]["decision"] == "pass"
+
+    run = Run("continue")
+    checks = step_runner(Vision([tips_finding("unknown", reason="most of it is outside the picture")]), bravo)
+    properties = {"camera_check": "require"}
+    await checks.before_node(run, 3, "tips/TipsOn", properties)
+    with pytest.raises(OperatorCancelled):
+        await checks.after_node(run, 3, "tips/TipsOn", properties)
+    assert run.holds[0]["choices"] == ["retry", "abort"]
+    assert "could not be checked (most of it is outside the picture)" in run.holds[0]["message"]
+
+
+async def test_when_there_is_nowhere_to_look_the_answer_is_unknown_without_asking():
+    bravo = TipBravo()                      # tips on, but nobody knows how long they are
+    bravo._tips_on_head = True
+    vision = Vision([tips_finding("ok")])
+    run = Run()
+    checks = step_runner(vision, bravo, start_policy="record")
+    await checks.before_node(run, 3, "tips/TipsOn", {})
+    await checks.after_node(run, 3, "tips/TipsOn", {})
+    assert not [item for item in vision.requests if item[0] == "/checks/region"]
+    (finding,) = run.events[0]["findings"]
+    assert finding["verdict"] == "unknown" and "tip length is not known" in finding["reason"]
+
+
+async def test_after_a_plate_move_the_whole_deck_is_looked_at_again():
+    vision = Vision(MISMATCH)
+    run = Run("retry")
+    vision.answers = [MISMATCH, OK]
+    checks = step_runner(vision, TipBravo())
+    await checks.before_node(run, 6, "plate/PickPlace", {})
+    await checks.after_node(run, 6, "plate/PickPlace", {})
+    assert [path for path, _ in vision.requests if path.startswith("/checks")] == ["/checks/deck", "/checks/deck"]
+    assert "After PickPlace" in run.holds[0]["message"] and "Position 5: something is there" in run.holds[0]["message"]
+    assert [event["decision"] for event in run.events] == ["hold", "pass"]
+
+
+async def test_a_fault_in_the_check_itself_is_could_not_be_checked_never_a_pass():
+    bravo = TipBravo()
+    bravo._tips_on_head, bravo._attached_tip_length_mm = True, 46.0
+    run = Run("abort")
+    checks = step_runner(Vision([tips_finding("ok")]), bravo)
+    properties = {"camera_check": "require"}
+    await checks.before_node(run, 3, "tips/TipsOn", properties)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("bug in the check")
+
+    checks._step_result = broken
+    with pytest.raises(OperatorCancelled):
+        await checks.after_node(run, 3, "tips/TipsOn", properties)
+    (finding,) = run.events[0]["findings"]
+    assert finding["verdict"] == "unknown" and "the check itself failed" in finding["reason"]
+    assert run.events[0]["decision"] == "hold"
+
+
+class Steps:
+    """Records where in a run the executor consults its checks."""
+
+    def __init__(self, events, stop_after=None):
+        self.events = events
+        self.stop_after = stop_after
+        self.calls = []
+
+    async def before_run(self, executor, node_id=None):
+        self.calls.append(("before_run", len(self.events)))
+
+    async def before_node(self, executor, node_id, node_type, properties):
+        self.calls.append(("before", node_type, [event["type"] for event in self.events][-1]))
+
+    async def after_node(self, executor, node_id, node_type, properties, result=None):
+        self.calls.append(("after", node_type, "workflow:node_complete" in
+                           [event["type"] for event in self.events if event.get("node_id") == node_id]))
+        if self.stop_after == node_type:
+            raise OperatorCancelled("The check after Home was not accepted, so the run stopped there.")
+
+
+def step_graph():
+    return {"nodes": [{"id": 1, "type": "flow/Start", "properties": {}, "outputs": [{"links": [1]}]},
+                      {"id": 2, "type": "system/Home", "properties": {}, "outputs": [{"links": [2]}]},
+                      {"id": 3, "type": "system/Home", "properties": {}, "outputs": [{"links": [3]}]},
+                      {"id": 4, "type": "flow/End", "properties": {}}],
+            "links": [[1, 1, 0, 2, 0, -1], [2, 2, 0, 3, 0, -1], [3, 3, 0, 4, 0, -1]]}
+
+
+async def _run_steps(stop_after=None, **options):
+    events = []
+    bravo = Bravo(mode="simulation")
+    bravo.connect()
+    checks = Steps(events, stop_after)
+    options.setdefault("preview_animation", False)
+    executor = WorkflowExecutor(bravo, step_graph(), on_event=events.append, run_checks=checks, **options)
+    await executor.execute()
+    return checks, events
+
+
+async def test_the_executor_consults_checks_around_each_task_step_and_nowhere_else():
+    checks, events = await _run_steps()
+    assert [call[:2] for call in checks.calls] == [
+        ("before_run", checks.calls[0][1]), ("before", "system/Home"), ("after", "system/Home"),
+        ("before", "system/Home"), ("after", "system/Home")]
+    # Before a step: after it is announced. After a step: before it is reported complete.
+    assert all(call[2] == "workflow:node_start" for call in checks.calls if call[0] == "before")
+    assert all(call[2] is False for call in checks.calls if call[0] == "after")
+    assert events[-1]["type"] == "workflow:complete"
+
+
+async def test_stopping_at_a_step_check_ends_the_run_before_the_next_step():
+    checks, events = await _run_steps(stop_after="system/Home")
+    started = [event["node_id"] for event in events if event["type"] == "workflow:node_start"]
+    assert started == [2]                                    # the second Home never began
+    assert events[-1]["type"] == "workflow:error" and "stopped there" in events[-1]["error"]
+
+
+async def test_step_checks_are_never_consulted_in_a_preview():
+    checks, events = await _run_steps(preview_animation=True)
+    assert checks.calls == [] and events[-1]["type"] == "workflow:complete"

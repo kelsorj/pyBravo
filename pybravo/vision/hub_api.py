@@ -389,6 +389,79 @@ async def check_deck(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _region_check_for(camera_id: str, request: dict[str, Any], max_stale_ms: int) -> dict[str, Any]:
+    """One camera's part in a region check."""
+    report: dict[str, Any] = {"camera": camera_id, "usable": False, "reason": "", "findings": []}
+    calibration = camera_calibration.load(camera_id)
+    if calibration is None:
+        report["reason"] = "its position has not been solved"
+        return report
+    try:
+        frame = _fresh_frame(camera_id, max_stale_ms)
+    except HTTPException as exc:
+        report["reason"] = str(exc.detail)
+        return report
+    reference_at = float(request["reference_at"])
+    earlier = _source(camera_id).ring.nearest(reference_at)
+    if earlier is None or abs(earlier.captured_at - reference_at) > 1.0:
+        # Buffers hold about half a minute. A step longer than that has no "before" to compare with.
+        report["reason"] = "the picture from before the step is no longer held"
+        return report
+    if earlier.seq == frame.seq:
+        report["reason"] = "no new picture since before the step"
+        return report
+    reference_image, current = checks.decode(earlier.jpeg), checks.decode(frame.jpeg)
+    if reference_image is None or current is None:
+        report["reason"] = "a picture could not be read"
+        return report
+    report.update(usable=True, frame_seq=frame.seq, captured_at=frame.captured_at,
+                  reference_captured_at=earlier.captured_at)
+    report["findings"] = [checks.check_region(
+        camera=camera_id, matrix=calibration["model"]["matrix"], reference=reference_image, current=current,
+        region=request["region"], expected=str(request.get("expected") or "present"),
+        check=str(request.get("check") or "region"), target=str(request.get("target") or "region"),
+        label=str(request.get("label") or ""), exclude_boxes=list(request.get("exclude_boxes") or []),
+        reference_exclude_boxes=list(request.get("reference_exclude_boxes") or []))]
+    return report
+
+
+@router.post("/checks/region")
+async def check_region(request: dict[str, Any]) -> dict[str, Any]:
+    """Whether something is now in a region of space that was clear at an earlier moment.
+
+    Body: ``{"region": {"lower_mm", "upper_mm"}, "reference_at": <seconds>, "expected": "present" | "absent",
+    "check", "target", "label", "exclude_boxes", "reference_exclude_boxes", "cameras", "max_stale_ms"}``.
+    Each camera compares its current picture with the one it took nearest ``reference_at``. Used after a
+    step, with the moment the step began: tips that should now be on the head, or should have gone.
+    """
+    try:
+        region = request["region"]
+        float(request["reference_at"])
+        if len(region["lower_mm"]) != 3 or len(region["upper_mm"]) != 3:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="A region and the earlier moment to compare with are needed") from None
+    hub = get_hub()
+    wanted = request.get("cameras")
+    cameras = [config.id for config in hub.configs() if config.enabled and (not wanted or config.id in wanted)]
+    max_stale_ms = int(request.get("max_stale_ms") or 2000)
+    reports = [await asyncio.to_thread(_region_check_for, camera_id, request, max_stale_ms) for camera_id in cameras]
+    findings = checks.combine_findings([report["findings"] for report in reports if report["usable"]])
+    if not findings:
+        findings = [{
+            "check": str(request.get("check") or "region"), "target": str(request.get("target") or "region"),
+            "camera": None, "cameras": [], "expected": str(request.get("expected") or "present"),
+            "expected_label": str(request.get("label") or ""), "observed": "unknown", "verdict": "unknown",
+            "confidence": 0.0, "change": None, "region_px": [],
+            "reason": "no camera could check it" if reports else "no camera is set up",
+        }]
+    return {
+        "checked_at": time.time(),
+        "findings": findings,
+        "cameras": [{key: value for key, value in report.items() if key != "findings"} for report in reports],
+    }
+
+
 @router.post("/cameras/{camera_id}/control")
 async def camera_control(camera_id: str, request: ControlRequest) -> dict[str, Any]:
     source = _source(camera_id)
