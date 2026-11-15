@@ -125,6 +125,31 @@ async def camera_frame(camera_id: str, at: float | None = None, wait_ms: int = 0
     return _frame_response(frame, at)
 
 
+@router.get("/cameras/{camera_id}/clip")
+async def camera_clip(camera_id: str, start: float, end: float, max_frames: int = 600) -> Response:
+    """Buffered frames captured between two moments (host clock, seconds).
+
+    The body is multipart, one JPEG per part with ``X-Seq`` and
+    ``X-Timestamp``, oldest first. Only frames still in the buffer can be
+    returned, so ask soon after the moment of interest. More than
+    ``max_frames`` are thinned evenly.
+    """
+    source = _source(camera_id)
+    if end < start or end - start > 120.0:
+        raise HTTPException(status_code=400, detail="A clip is at most 120 seconds, and ends after it starts")
+    frames = source.ring.window(start, end)
+    limit = max(1, min(int(max_frames), 2000))
+    if len(frames) > limit:
+        step = len(frames) / limit
+        frames = [frames[int(index * step)] for index in range(limit)]
+    body = b"".join(
+        format_part(frame.jpeg, STREAM_BOUNDARY, {"X-Seq": str(frame.seq), "X-Timestamp": f"{frame.captured_at:.6f}"})
+        for frame in frames
+    )
+    return Response(content=body, media_type="multipart/mixed;boundary=" + STREAM_BOUNDARY.decode(),
+                    headers={"X-Frame-Count": str(len(frames)), "Cache-Control": "no-store"})
+
+
 @router.get("/cameras/{camera_id}/still")
 async def camera_still(camera_id: str, framesize: str | None = None) -> Response:
     """One picture taken now, at a larger size if the camera supports it."""

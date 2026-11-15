@@ -49,6 +49,9 @@ from pybravo.deck.labware import build_labware_catalog, normalize_labware_defini
 from pybravo.head_mode import suggested_head_mode
 from pybravo.logging_config import configure_logging
 from pybravo.protocol.errors import BravoError
+from pybravo.runs.api import build_runs_router
+from pybravo.runs.session import RunSession, start_session
+from pybravo.runs.store import RunStore
 from pybravo.tips import (
     create_tip_definition,
     delete_tip_definition,
@@ -124,6 +127,7 @@ _OPENAPI_TAGS = [
     {"name": "Profiles", "description": "Profile listing, loading, and updates."},
     {"name": "Labware", "description": "Labware catalog, classes, and labware editor assets."},
     {"name": "Vision", "description": "Distance camera, calibration, preview, and deck verification endpoints."},
+    {"name": "Runs", "description": "Recorded runs: events, step pictures and incident clips."},
     {"name": "Discovery", "description": "Network device discovery and selection."},
 ]
 
@@ -747,6 +751,19 @@ app.include_router(vision_routes.build_camera_router(
     client=lambda: _vision_client(),
     video_port=lambda: _video_server.port,
 ))
+# Recorded runs live outside the repository. The store is made on first use so
+# PYBRAVO_RUNS_DIR is read when a run starts, not when this module is imported.
+_run_store: RunStore | None = None
+
+
+def _get_run_store() -> RunStore:
+    global _run_store
+    if _run_store is None:
+        _run_store = RunStore()
+    return _run_store
+
+
+app.include_router(build_runs_router(lambda: _get_run_store()))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -3017,6 +3034,42 @@ def _validate_workflow_liquid_classes(graph_data: dict, bravo: Bravo) -> list[di
     return errors
 
 
+def _start_run_session(workflow_id: str, data: dict, mode: str, target_bravo: Bravo, reviewed: bool) -> RunSession | None:
+    """Start recording a workflow run. None, with the reason logged, if it cannot be recorded.
+
+    Recording is evidence only. It cannot delay, hold or stop the run, and a
+    run that cannot be recorded still runs.
+    """
+    try:
+        meta = {
+            "kind": "workflow",
+            "mode": mode,
+            "workflow_id": workflow_id,
+            "workflow_name": str(data.get("name") or workflow_id),
+            "profile": _profile_path.stem if _profile_path is not None else None,
+            "controller_type": str(target_bravo.profile.connection.controller_type),
+            "reviewed": bool(reviewed),
+        }
+        vision_client = None
+        if _bravo is not None and _vision_enabled(_bravo):
+            service_url = _vision_client().base_url
+            vision_client = lambda: VisionServiceClient(service_url)  # noqa: E731
+        loop = asyncio.get_running_loop()
+
+        def emit(event: dict) -> None:
+            # Called from the evidence thread: hand the event to the server's loop.
+            try:
+                asyncio.run_coroutine_threadsafe(ws_manager.broadcast(event), loop)
+            except RuntimeError:
+                pass  # the server is shutting down
+
+        return start_session(_get_run_store(), meta, engine=target_bravo._engine,
+                             vision_client=vision_client, emit=emit)
+    except Exception:
+        logger.exception("This run will not be recorded")
+        return None
+
+
 async def _run_designer_workflow(workflow_id: str, *, mode: str, checkpoint_options: dict | None = None) -> dict:
     """Reserve workflow ownership before initialization can yield to another request."""
     if _workflow_start_lock.locked() or _active_workflow_executor is not None:
@@ -3204,10 +3257,15 @@ async def _start_designer_workflow(workflow_id: str, *, mode: str, checkpoint_op
         if release_run:
             release_run = protocol_api.check_execution_release(workflow_id, data, target_bravo)
 
+    # Recording starts only once the executor exists, so a launch that is
+    # refused below leaves no half-open run behind.
+    run_session: RunSession | None = None
+
     async def broadcast_event(event):
         if release_run:
             protocol_api.record_execution(release_run, event)
-        await ws_manager.broadcast(event)
+        # The run record gets a stamped copy; the event above is left as it was.
+        await ws_manager.broadcast(run_session.record(event) if run_session is not None else event)
 
     executor_factory = WorkflowExecutor.for_simulation if mode == "simulate" else WorkflowExecutor
     executor = executor_factory(
@@ -3222,6 +3280,7 @@ async def _start_designer_workflow(workflow_id: str, *, mode: str, checkpoint_op
         **(checkpoint_options or {}),
     )
     _active_workflow_executor = executor
+    run_session = _start_run_session(workflow_id, data, mode, target_bravo, bool(release_run))
 
     async def run():
         global _active_workflow_executor
@@ -3230,9 +3289,13 @@ async def _start_designer_workflow(workflow_id: str, *, mode: str, checkpoint_op
         finally:
             if _active_workflow_executor is executor:
                 _active_workflow_executor = None
+            if run_session is not None:
+                run_session.finish()
 
     asyncio.ensure_future(run())
     result = {"status": "started", "workflow_id": workflow_id, "mode": mode}
+    if run_session is not None:
+        result["run_id"] = run_session.run_id
     if mode == "simulate":
         result['physical_engine'] = 'SuperDex'
     if generated_rehearsal:
