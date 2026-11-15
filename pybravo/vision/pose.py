@@ -10,7 +10,11 @@ and its centre in the middle of the picture. Lens distortion is not modelled.
 A wide-angle lens bends straight lines near the edge of the frame, so expect
 overlays to drift there by a few pixels; the reported error says how much.
 
-Coordinates are machine millimetres with Z up (see ``projection.py``).
+Coordinates are machine millimetres with Z up (see ``projection.py``). That
+frame is left-handed: X to the operator's right, Y toward the operator, Z up.
+A real camera therefore maps it to the picture through a rotation combined
+with a reflection. The solver tries both senses and lets the points decide,
+which also reveals a camera whose picture is mirrored by a flip setting.
 """
 
 from __future__ import annotations
@@ -43,8 +47,13 @@ class CameraModel:
     width: int
     height: int
     focal_px: float
-    rotation: np.ndarray        # 3x3, machine frame to camera frame
+    rotation: np.ndarray        # 3x3 orthogonal, machine frame to camera frame; a reflection for a true picture
     translation: np.ndarray     # 3, machine frame to camera frame
+
+    @property
+    def mirrored(self) -> bool:
+        """Whether the picture is a mirror image of the scene (a flip setting on the camera)."""
+        return float(np.linalg.det(self.rotation)) > 0.0
 
     @property
     def intrinsics(self) -> np.ndarray:
@@ -92,6 +101,7 @@ class CameraModel:
             "position_mm": [float(value) for value in self.position],
             "view_direction": [float(value) for value in self.view_direction],
             "horizontal_fov_deg": float(self.horizontal_fov_deg),
+            "mirrored": bool(self.mirrored),
         }
 
     @classmethod
@@ -164,6 +174,11 @@ def planarity_mm(points: np.ndarray) -> float:
     """How far the points stray from the best plane through them, in millimetres."""
     centred = points - points.mean(axis=0)
     return float(np.linalg.svd(centred, compute_uv=False)[-1] / math.sqrt(len(points)))
+
+
+# The machine frame with Z up is left-handed. Negating Z gives a right-handed
+# frame, in which a camera's orientation is an ordinary rotation.
+_TO_RIGHT_HANDED = np.diag([1.0, 1.0, -1.0])
 
 
 def _unpack(parameters: np.ndarray, width: int, height: int) -> CameraModel:
@@ -239,7 +254,7 @@ def _full(parameters: np.ndarray, fixed_focal: float | None) -> np.ndarray:
 
 
 def _starting_guesses(world: np.ndarray, pixels: np.ndarray, width: int, height: int,
-                      focals: list[float]) -> list[np.ndarray]:
+                      focals: list[float], up: np.ndarray) -> list[np.ndarray]:
     """Rough camera positions to refine from, one or two per plausible focal length."""
     guesses: list[np.ndarray] = []
     planar = planarity_mm(world) < 1.0
@@ -263,20 +278,21 @@ def _starting_guesses(world: np.ndarray, pixels: np.ndarray, width: int, height:
             except cv2.error:
                 pass
         if not found:
-            found.append(_guess_looking_at(world, focal, width))
+            found.append(_guess_looking_at(world, focal, width, up))
         for rvec, tvec in found:
             guesses.append(np.concatenate([rvec, tvec, [math.log(focal)]]))
     return guesses
 
 
-def _guess_looking_at(world: np.ndarray, focal: float, width: int) -> tuple[np.ndarray, np.ndarray]:
+def _guess_looking_at(world: np.ndarray, focal: float, width: int,
+                      up: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """A camera above and in front of the points, looking at their middle."""
     centre = world.mean(axis=0)
     spread = float(np.linalg.norm(world - centre, axis=1).max()) or 100.0
     distance = spread * focal / (width / 3.0)
-    eye = centre + np.array([0.0, -distance * 0.8, distance * 0.6])
+    eye = centre + np.array([0.0, distance * 0.8, 0.0]) + up * distance * 0.6
     forward = (centre - eye) / np.linalg.norm(centre - eye)
-    right = np.cross(forward, np.array([0.0, 0.0, 1.0]))
+    right = np.cross(forward, up)
     right /= np.linalg.norm(right)
     down = np.cross(forward, right)
     rotation = np.vstack([right, down, forward])
@@ -317,27 +333,35 @@ def solve_camera(world_points: Any, pixel_points: Any, width: int, height: int,
     else:
         focals = [width * factor for factor in (0.5, 0.7, 0.9, 1.2, 1.6, 2.2, 3.0)]
 
-    best: tuple[float, np.ndarray] | None = None
-    for guess in _starting_guesses(world, pixels, width, height, focals):
-        refined, cost = _refine(guess, world, pixels, width, height, focal_hint_px)
-        model = _unpack(refined, width, height)
-        depth = (world @ model.rotation.T + model.translation)[:, 2]
-        if (depth <= 0).any() or not (0.2 * width <= model.focal_px <= 20.0 * width):
-            continue
-        if flat and model.position[2] < world[:, 2].mean():
-            # The mirror-image answer for a flat target puts the camera under
-            # the deck. A camera cannot be there.
-            continue
-        if best is None or cost < best[0]:
-            best = (cost, refined)
+    best: tuple[float, CameraModel] | None = None
+    # Try the scene as it is (a true picture) and as its mirror image.
+    for frame in (_TO_RIGHT_HANDED, np.eye(3)):
+        solved_in = world @ frame.T
+        up = frame @ np.array([0.0, 0.0, 1.0])
+        for guess in _starting_guesses(solved_in, pixels, width, height, focals, up):
+            refined, cost = _refine(guess, solved_in, pixels, width, height, focal_hint_px)
+            internal = _unpack(refined, width, height)
+            model = CameraModel(width, height, internal.focal_px, internal.rotation @ frame, internal.translation)
+            depth = (world @ model.rotation.T + model.translation)[:, 2]
+            if (depth <= 0).any() or not (0.2 * width <= model.focal_px <= 20.0 * width):
+                continue
+            if flat and model.position[2] < world[:, 2].mean():
+                # A flat target cannot tell a camera above it from the mirror
+                # image of one below. A camera cannot be under the deck.
+                continue
+            if best is None or cost < best[0]:
+                best = (cost, model)
     if best is None:
         raise PoseError("No camera position fits these points; check that each pixel is on the right point")
 
-    model = _unpack(best[1], width, height)
+    model = best[1]
     if focal_hint_px is not None:
         model.focal_px = float(focal_hint_px)     # exactly what was given, not its logarithm's round trip
     errors = np.linalg.norm(model.project(world) - pixels, axis=1)
     rms = float(math.sqrt(float(np.mean(errors ** 2))))
+    if model.mirrored:
+        warnings.append("The picture is a mirror image of the scene. Outlines still line up, but check the "
+                        "camera's flip setting.")
 
     if len(world) < 6:
         warnings.append("Only a few points were used. Six or more, spread over the picture, give a steadier result.")

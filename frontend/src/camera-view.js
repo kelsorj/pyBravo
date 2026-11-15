@@ -128,7 +128,11 @@ export function createCameraView(container, options = {}) {
     image.style.cssText = 'display:block;width:100%;height:auto;background:#000;border-radius:6px;min-height:120px;';
     const status = document.createElement('div');
     status.style.cssText = 'font-size:12px;opacity:0.75;margin-top:4px;';
-    container.replaceChildren(image, status);
+    // The picture sits in a frame of its own so an overlay can be laid exactly over it.
+    const frame = document.createElement('div');
+    frame.style.cssText = 'position:relative;line-height:0;';
+    frame.append(image);
+    container.replaceChildren(frame, status);
 
     function setStatus(text) {
         status.textContent = text;
@@ -264,6 +268,10 @@ export function createCameraView(container, options = {}) {
         },
         get cameraId() {
             return cameraId;
+        },
+        // The element holding the picture, for overlays (see camera-overlay.js).
+        get frame() {
+            return frame;
         },
         dispose() {
             wanted = false;

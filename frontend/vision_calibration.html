@@ -410,8 +410,53 @@
           <div class="actions">
             <button id="btn-cameras-refresh" class="secondary">Refresh Cameras</button>
           </div>
+          <label style="display:flex; gap:8px; align-items:center; font-size:13px; margin:6px 0;">
+            <input type="checkbox" id="cameras-overlay-toggle">
+            Draw the expected deck over each picture (cameras with a solved position only)
+          </label>
           <div id="cameras-note" class="preview-label"></div>
           <div id="cameras-grid" class="preview-grid"></div>
+        </div>
+
+        <div class="card" id="pose-card">
+          <h2>Camera Position</h2>
+          <p>
+            Tell pyBravo where a camera is, so it can find each deck position in the picture and draw what it
+            expects over it. Mark at least four points whose place is known: choose a point from the list, then
+            click it in the picture. Six or more, spread over the picture, work better. Add a point on the head
+            if you can: pad corners all lie in one plane.
+            Do this again whenever the camera is moved or refocused.
+          </p>
+          <div class="actions" style="align-items:center; flex-wrap:wrap;">
+            <select id="pose-camera" aria-label="Camera"></select>
+            <button id="btn-pose-picture" class="secondary">Take Picture</button>
+            <span id="pose-status" class="preview-label"></span>
+          </div>
+          <div style="display:grid; grid-template-columns:minmax(0, 2fr) minmax(220px, 1fr); gap:14px; margin-top:10px;">
+            <div>
+              <div id="pose-stage" style="position:relative; line-height:0; cursor:crosshair; background:#000; border-radius:8px; overflow:hidden; min-height:160px;">
+                <img id="pose-image" alt="Picture to mark points on" style="display:block; width:100%; height:auto;">
+                <svg id="pose-layer" preserveAspectRatio="none" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none;"></svg>
+              </div>
+              <div id="pose-hint" class="preview-label" style="margin-top:6px;"></div>
+            </div>
+            <div>
+              <label class="preview-label" for="pose-point">Point to mark next</label>
+              <select id="pose-point" style="width:100%; margin:4px 0 8px;"></select>
+              <div class="actions" style="flex-wrap:wrap;">
+                <button id="btn-pose-head" class="secondary" title="Adds the end of the A1 barrel, or of the A1 tip when tips are on, at the head's current position. Then click it in the picture.">Add Head Point</button>
+                <button id="btn-pose-undo" class="secondary">Remove Last</button>
+                <button id="btn-pose-clear" class="secondary">Clear</button>
+              </div>
+              <ol id="pose-marks" style="margin:10px 0 0; padding-left:20px; font-size:12px; max-height:220px; overflow:auto;"></ol>
+            </div>
+          </div>
+          <div class="actions" style="margin-top:10px;">
+            <button id="btn-pose-solve">Solve</button>
+            <button id="btn-pose-save" disabled>Save Position</button>
+            <button id="btn-pose-forget" class="secondary">Forget Saved Position</button>
+          </div>
+          <div id="pose-result" class="mono" style="margin-top:8px; white-space:pre-wrap;"></div>
         </div>
 
         <div class="card">
@@ -475,7 +520,8 @@
     </div>
   </div>
 
-  <script type="module" src="/static/src/camera-view.js?v=2"></script>
+  <script type="module" src="/static/src/camera-view.js?v=3"></script>
+  <script type="module" src="/static/src/camera-overlay.js?v=1"></script>
   <script>
     const uiState = {
       featureEnabled: false,
@@ -491,6 +537,12 @@
     // ---- Cameras: one live tile per camera the hub is running ----
 
     const cameraViews = new Map();
+    const cameraOverlays = new Map();
+
+    function applyOverlayToggle() {
+      const show = document.getElementById('cameras-overlay-toggle').checked;
+      cameraOverlays.forEach((overlay) => overlay.setVisible(show));
+    }
 
     // The heading over one camera's picture.
     function cameraTileTitle(camera) {
@@ -513,6 +565,8 @@
       }
       const ids = cameras.map((camera) => `${camera.id}:${camera.enabled !== false}`).join(',');
       if (grid.dataset.cameras !== ids) {
+        cameraOverlays.forEach((overlay) => overlay.dispose());
+        cameraOverlays.clear();
         cameraViews.forEach((view) => view.dispose());
         cameraViews.clear();
         grid.replaceChildren();
@@ -532,8 +586,15 @@
             });
             view.start();
             cameraViews.set(camera.id, view);
+            if (window.PyBravoCameraOverlay) {
+              cameraOverlays.set(camera.id, window.PyBravoCameraOverlay.createOverlay(view.frame, {
+                cameraId: camera.id,
+                apiBase: window.location.origin,
+              }));
+            }
           }
         }
+        applyOverlayToggle();
       }
       for (const camera of cameras) {
         const title = grid.querySelector(`[data-camera-title="${CSS.escape(camera.id)}"]`);
@@ -874,6 +935,244 @@
     // DOMContentLoaded. The window's load event is no use here: the preview
     // above is an endless stream, so the page never finishes loading.
     document.addEventListener('DOMContentLoaded', refreshCameras);
+    document.getElementById('cameras-overlay-toggle').addEventListener('change', applyOverlayToggle);
+  </script>
+
+  <script type="module">
+    // ---- Camera position: mark known points in a picture, solve, save ----
+    import { drawShapes, headReferencePoint, overlayShapes } from '/static/src/camera-overlay.js?v=1';
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const el = (id) => document.getElementById(id);
+    const pose = { cameraId: null, width: 0, height: 0, scene: null, marks: [], extra: [], solved: null, pictureUrl: null };
+
+    async function getJson(path, options) {
+      const response = await fetch(path, { cache: 'no-store', ...options });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      return data;
+    }
+
+    function say(text) { el('pose-status').textContent = text; }
+
+    function pointChoices() {
+      const marked = new Set(pose.marks.map((mark) => mark.id));
+      return [...pose.extra, ...((pose.scene && pose.scene.points) || [])].filter((point) => !marked.has(point.id));
+    }
+
+    function fillPointChoices() {
+      const select = el('pose-point');
+      const previous = select.value;
+      const choices = pointChoices();
+      select.replaceChildren(...choices.map((point) => {
+        const option = document.createElement('option');
+        option.value = point.id;
+        option.textContent = point.label;
+        return option;
+      }));
+      if (choices.some((point) => point.id === previous)) select.value = previous;
+      el('pose-hint').textContent = !pose.width ? 'Take a picture to start.'
+        : choices.length ? `Click "${select.selectedOptions[0].textContent}" in the picture.`
+        : 'Every listed point is marked.';
+    }
+
+    function drawMarks() {
+      const layer = el('pose-layer');
+      if (!pose.width) { layer.replaceChildren(); return; }
+      layer.setAttribute('viewBox', `0 0 ${pose.width} ${pose.height}`);
+      const parts = [];
+      if (pose.solved && pose.scene) {
+        const outlines = document.createElementNS(SVG_NS, 'g');
+        drawShapes(outlines, overlayShapes(pose.solved.model.matrix, pose.scene.boxes), { strokeWidth: 1.5 });
+        parts.push(outlines);
+      }
+      const radius = Math.max(4, pose.width / 160);
+      pose.marks.forEach((mark, index) => {
+        const error = pose.solved ? pose.solved.points[index]?.error_px : null;
+        const colour = error === null || error === undefined ? '#ffffff' : error > 6 ? '#f27a7a' : '#52d273';
+        const group = document.createElementNS(SVG_NS, 'g');
+        const circle = document.createElementNS(SVG_NS, 'circle');
+        circle.setAttribute('cx', mark.pixel[0]); circle.setAttribute('cy', mark.pixel[1]);
+        circle.setAttribute('r', radius); circle.setAttribute('fill', 'none');
+        circle.setAttribute('stroke', colour); circle.setAttribute('stroke-width', 2);
+        circle.setAttribute('vector-effect', 'non-scaling-stroke');
+        const text = document.createElementNS(SVG_NS, 'text');
+        text.setAttribute('x', mark.pixel[0] + radius + 2); text.setAttribute('y', mark.pixel[1] - radius);
+        text.setAttribute('fill', colour); text.setAttribute('font-size', Math.max(12, pose.width / 50));
+        text.setAttribute('font-family', 'system-ui, sans-serif'); text.setAttribute('paint-order', 'stroke');
+        text.setAttribute('stroke', 'rgba(0,0,0,0.8)'); text.setAttribute('stroke-width', 3);
+        text.textContent = String(index + 1);
+        group.append(circle, text);
+        parts.push(group);
+      });
+      layer.replaceChildren(...parts);
+
+      el('pose-marks').replaceChildren(...pose.marks.map((mark, index) => {
+        const item = document.createElement('li');
+        const error = pose.solved ? pose.solved.points[index]?.error_px : null;
+        item.textContent = error === null || error === undefined ? mark.label : `${mark.label} — ${error.toFixed(1)} px out`;
+        if (error > 6) item.style.color = '#f27a7a';
+        return item;
+      }));
+    }
+
+    function changed() {
+      pose.solved = null;
+      el('btn-pose-save').disabled = true;
+      el('pose-result').textContent = '';
+      fillPointChoices();
+      drawMarks();
+    }
+
+    async function loadCameras() {
+      try {
+        const cameras = (await getJson('/api/vision/cameras')).cameras || [];
+        el('pose-camera').replaceChildren(...cameras.filter((camera) => camera.enabled !== false).map((camera) => {
+          const option = document.createElement('option');
+          option.value = camera.id;
+          option.textContent = camera.name || camera.id;
+          return option;
+        }));
+        pose.scene = await getJson('/api/vision/scene');
+        await showSaved();
+      } catch (error) {
+        say(`Not available: ${error.message}`);
+      }
+      fillPointChoices();
+    }
+
+    async function showSaved() {
+      const cameraId = el('pose-camera').value;
+      if (!cameraId) { say('No camera is running.'); return; }
+      const saved = await getJson(`/api/vision/cameras/${encodeURIComponent(cameraId)}/calibration`);
+      say(saved.calibrated
+        ? `Saved position: ${saved.calibration.quality} fit, ${saved.calibration.rms_px.toFixed(1)} px, ${saved.calibration.points.length} points.`
+        : 'No saved position for this camera.');
+    }
+
+    async function takePicture() {
+      const cameraId = el('pose-camera').value;
+      if (!cameraId) return;
+      say('Taking a picture…');
+      try {
+        // A camera that has stopped must not hand over an old picture to calibrate against.
+        const response = await fetch(`/api/vision/cameras/${encodeURIComponent(cameraId)}/frame?max_stale_ms=5000`, { cache: 'no-store' });
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (pose.pictureUrl) URL.revokeObjectURL(pose.pictureUrl);
+        pose.pictureUrl = URL.createObjectURL(blob);
+        const image = el('pose-image');
+        await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; image.src = pose.pictureUrl; });
+        pose.cameraId = cameraId;
+        pose.width = image.naturalWidth;
+        pose.height = image.naturalHeight;
+        pose.marks = [];
+        pose.scene = await getJson('/api/vision/scene');
+        say(`Picture taken (${pose.width} × ${pose.height}).`);
+        changed();
+      } catch (error) {
+        say(`No picture: ${error.message}`);
+      }
+    }
+
+    function markAt(event) {
+      if (!pose.width) return;
+      const point = pointChoices().find((choice) => choice.id === el('pose-point').value);
+      if (!point) return;
+      const box = el('pose-image').getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      const pixel = [(event.clientX - box.left) / box.width * pose.width, (event.clientY - box.top) / box.height * pose.height];
+      pose.marks.push({ id: point.id, label: point.label, world: point.world, pixel });
+      changed();
+    }
+
+    async function addHeadPoint() {
+      try {
+        const state = await getJson('/api/state');
+        if (!state.connected || !state.initialized) throw new Error('connect and initialize the instrument first; until then the head has no known position');
+        const point = headReferencePoint(state.positions, (pose.scene || {}).head);
+        if (!point) throw new Error('the teach tip length is not set in the profile, so the head cannot be placed');
+        const id = `head/${Date.now()}`;
+        const [x, y, z] = point.world;
+        pose.extra.unshift({ id, label: `${point.label} at X ${x.toFixed(1)}, Y ${y.toFixed(1)}, height ${z.toFixed(1)}`, world: point.world });
+        fillPointChoices();
+        el('pose-point').value = id;
+        fillPointChoices();
+      } catch (error) {
+        say(`No head point: ${error.message}`);
+      }
+    }
+
+    function requestBody() {
+      return {
+        width: pose.width, height: pose.height,
+        points: pose.marks.map((mark) => ({ label: mark.label, world: mark.world, pixel: mark.pixel })),
+      };
+    }
+
+    function describe(calibration) {
+      const [x, y, z] = calibration.model.position_mm;
+      const lines = [
+        `Fit: ${calibration.quality}. ${calibration.rms_px.toFixed(1)} px out on average, ${calibration.max_px.toFixed(1)} px at worst, from ${calibration.points.length} points.`,
+        `Camera at X ${x.toFixed(0)}, Y ${y.toFixed(0)}, height ${z.toFixed(0)} mm; ${calibration.model.horizontal_fov_deg.toFixed(0)}° wide.`,
+        ...calibration.warnings,
+      ];
+      return lines.join('\n');
+    }
+
+    async function solve() {
+      if (pose.marks.length < 4) { el('pose-result').textContent = 'Mark at least four points first.'; return; }
+      try {
+        const result = await getJson(`/api/vision/cameras/${encodeURIComponent(pose.cameraId)}/calibration/solve`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody()),
+        });
+        pose.solved = result.calibration;
+        el('pose-result').textContent = describe(pose.solved);
+        el('btn-pose-save').disabled = pose.solved.quality === 'poor';
+        drawMarks();
+      } catch (error) {
+        pose.solved = null;
+        el('btn-pose-save').disabled = true;
+        el('pose-result').textContent = `Could not solve: ${error.message}`;
+        drawMarks();
+      }
+    }
+
+    async function save() {
+      try {
+        const result = await getJson(`/api/vision/cameras/${encodeURIComponent(pose.cameraId)}/calibration`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody()),
+        });
+        el('pose-result').textContent = `${describe(result.calibration)}\nSaved.`;
+        await showSaved();
+      } catch (error) {
+        el('pose-result').textContent = `Not saved: ${error.message}`;
+      }
+    }
+
+    async function forget() {
+      const cameraId = el('pose-camera').value;
+      if (!cameraId) return;
+      if (!window.confirm('Forget the saved position of this camera? Overlays and camera checks stop working for it until it is solved again.')) return;
+      try {
+        await getJson(`/api/vision/cameras/${encodeURIComponent(cameraId)}/calibration`, { method: 'DELETE' });
+        await showSaved();
+      } catch (error) {
+        say(`Not changed: ${error.message}`);
+      }
+    }
+
+    el('btn-pose-picture').addEventListener('click', takePicture);
+    el('pose-stage').addEventListener('click', markAt);
+    el('pose-point').addEventListener('change', fillPointChoices);
+    el('pose-camera').addEventListener('change', () => showSaved().catch((error) => say(error.message)));
+    el('btn-pose-head').addEventListener('click', addHeadPoint);
+    el('btn-pose-undo').addEventListener('click', () => { pose.marks.pop(); changed(); });
+    el('btn-pose-clear').addEventListener('click', () => { pose.marks = []; changed(); });
+    el('btn-pose-solve').addEventListener('click', solve);
+    el('btn-pose-save').addEventListener('click', save);
+    el('btn-pose-forget').addEventListener('click', forget);
+    loadCameras();
   </script>
 </body>
 </html>

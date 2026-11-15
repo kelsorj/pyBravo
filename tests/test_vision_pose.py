@@ -22,14 +22,20 @@ from pybravo.vision.pose import (
 WIDTH, HEIGHT = 800, 600
 
 
-def camera_at(eye, target, focal=700.0, width=WIDTH, height=HEIGHT):
-    """A camera at ``eye`` looking at ``target`` with the picture upright."""
+def camera_at(eye, target, focal=700.0, width=WIDTH, height=HEIGHT, mirrored=False):
+    """A camera at ``eye`` looking at ``target`` with the picture upright.
+
+    The machine frame (X right, Y toward the operator, Z up) is left-handed,
+    so a camera that gives a true picture maps it through a reflection: what
+    is on the operator's right is on the right of a picture taken from the
+    front. ``mirrored`` gives the picture a flipped camera would send.
+    """
     eye, target = np.asarray(eye, float), np.asarray(target, float)
     forward = (target - eye) / np.linalg.norm(target - eye)
-    right = np.cross(forward, [0.0, 0.0, 1.0])
+    right = np.cross(forward, [0.0, 0.0, 1.0])          # the right-hand rule, wrong way round in this frame
     right /= np.linalg.norm(right)
     down = np.cross(forward, right)
-    rotation = np.vstack([right, down, forward])
+    rotation = np.vstack([right if mirrored else -right, down, forward])
     return CameraModel(width, height, focal, rotation, -rotation @ eye)
 
 
@@ -69,6 +75,26 @@ def test_a_camera_is_recovered_from_points_at_more_than_one_height(camera):
     unseen = np.array([(120.0, 60.0, -100.0), (330.0, 200.0, -60.0), (40.0, 250.0, -140.0)])
     assert np.abs(solution.model.project(unseen) - camera.project(unseen)).max() < 4.0
     assert not any("one plane" in warning for warning in solution.warnings)
+
+
+def test_a_camera_in_front_of_the_deck_shows_the_operators_right_on_the_right():
+    front = camera_at(eye=(200.0, 700.0, 100.0), target=(200.0, 120.0, -140.0))
+    left, right = front.project([(0.0, 100.0, -140.0), (400.0, 100.0, -140.0)])
+    near, far = front.project([(200.0, 250.0, -140.0), (200.0, 0.0, -140.0)])
+    assert left[0] < right[0]                 # larger X is further right in the picture
+    assert near[1] > far[1]                   # nearer the operator is lower in the picture
+    assert not front.mirrored
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_a_mirrored_picture_is_solved_and_called_what_it_is(mirrored):
+    camera = camera_at(eye=(200.0, 650.0, 60.0), target=(200.0, 120.0, -140.0), focal=640.0, mirrored=mirrored)
+    for world in (np.vstack([pad_corners(), head_points()]), pad_corners()):      # with depth, and flat
+        solution = solve_camera(world, noisy(camera.project(world), 0.3), WIDTH, HEIGHT)
+        assert solution.rms_px < 1.0 and solution.model.mirrored is mirrored
+        assert np.linalg.norm(solution.model.position - camera.position) < 25.0
+        assert any("mirror image" in warning for warning in solution.warnings) is mirrored
+        assert solution.to_dict()["model"]["mirrored"] is mirrored
 
 
 def test_deck_corners_alone_place_the_side_camera_and_say_what_they_cannot_promise():
