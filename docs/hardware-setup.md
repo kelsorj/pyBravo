@@ -668,6 +668,41 @@ Things to know:
 - The result is kept in `config/camera_calibration.local.yaml`, which is not
   tracked in git.
 
+### Deck position cards
+
+Printable cards that mark each deck position for a camera are in
+[`docs/printables/`](printables/). pyBravo does not read them yet: for now
+they are a printed reference that gives a camera sharp, known points to click
+when marking its position (above), and a ringed target under the A1 well for
+checking a taught location by eye.
+
+- **Flat cards** (`deck-cards-<format>-well-<paper>.pdf`), one per position,
+  the size of a plate footprint, so a pad locates a card as it locates a plate.
+  Each carries a large square marker whose number is the deck position (1 to
+  9), six small markers numbered position × 10 + 0 to 5, ringed targets at well
+  A1 and at the opposite corner well, and the position in plain figures. Use
+  the set for the plate format of the head you teach with.
+- **Standing markers** (`deck-standing-markers-<paper>.pdf`), which fold into
+  a tent about 40 mm tall with the position's marker on both faces (numbered
+  position × 10 + 6 and 7). A camera has to look down at a flat card by twenty
+  degrees or more to read it; a camera lower than that reads a standing marker
+  instead. They say which position is which and are not for measuring from.
+
+Print at 100% (actual size, not "fit to page") and check that the 100 mm bar on
+each card sheet measures 100 mm. Cut on the grey outline, stick each card to
+something flat, rigid and matte, and seat it with the black corner at the back
+left. The markers are the 4 × 4 square family (`DICT_4X4_100`).
+
+Take cards and standing markers off the deck before anything moves. They are
+not in the deck model, so the collision check does not know they are there.
+
+To print other formats or a subset:
+
+```bash
+python scripts/make_deck_cards.py --format 96 --paper a4 --positions 1 5 9
+python scripts/make_deck_cards.py --standing
+```
+
 ### Barcode reader
 
 A **Microscan MS-3** fixed-mount scanner can be attached over a serial port and
