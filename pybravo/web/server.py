@@ -5248,8 +5248,20 @@ ws_manager = ConnectionManager()
 @app.websocket("/ws/state")
 async def websocket_state(websocket: WebSocket):
     await ws_manager.connect(websocket)
+
+    async def wait_for_close() -> None:
+        # Nothing is sent while no instrument is connected, so a page that
+        # left then was never noticed: its loop kept running for the life of
+        # the server, and the server could not shut down cleanly.
+        try:
+            while (await websocket.receive()).get("type") != "websocket.disconnect":
+                pass
+        except Exception:
+            pass
+
+    closed = asyncio.ensure_future(wait_for_close())
     try:
-        while True:
+        while not closed.done():
             bravo = get_bravo()
             if bravo.is_connected:
                 state = bravo.get_state()
@@ -5259,7 +5271,11 @@ async def websocket_state(websocket: WebSocket):
                 sleep_s = 0.2
             await asyncio.sleep(sleep_s)
     except WebSocketDisconnect:
-        ws_manager.disconnect(websocket)
+        pass
+    finally:
+        closed.cancel()
+        if websocket in ws_manager.active_connections:
+            ws_manager.disconnect(websocket)
 
 
 # -- Server startup --
