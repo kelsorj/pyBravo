@@ -43,6 +43,19 @@ PSRAM setting, and upload.
 The serial monitor at 115200 baud prints the camera's name, address and signal
 strength once it joins the network. Opening the serial port restarts this board.
 
+## Update over WiFi
+
+Set `OTA_PASSWORD` in `secrets.h` and flash once over USB. After that the cable
+is not needed:
+
+```bash
+python scripts/camera_update.py <camera address>
+```
+
+It compiles the sketch and sends it; the camera restarts into it. With
+`OTA_PASSWORD` empty the camera refuses every network update, which is how the
+example `secrets.h` ships.
+
 ## Check it
 
 From the repository root:
@@ -75,7 +88,8 @@ Near the top of the sketch:
 |---|---|---|
 | `USE_OLED` | `1` | Support the 0.42" status display |
 | `LIGHT_PIN` | `-1` | GPIO that switches a light, or `-1` for none |
-| `ENABLE_OTA` | `0` | Accept firmware updates over the network; needs `OTA_PASSWORD` in `secrets.h` and a partition scheme with an update slot |
+| `ENABLE_OTA` | `1` | Compile in firmware updates over the network. They are accepted only when `OTA_PASSWORD` in `secrets.h` is not empty |
+| `DEFAULT_XCLK_MHZ` | `20` | The sensor's clock until another is saved with `/control?var=xclk` |
 | `DEFAULT_FRAMESIZE` | `FRAMESIZE_SVGA` | Stream size until settings are saved |
 | `DEFAULT_QUALITY` | `12` | JPEG quality until settings are saved |
 
@@ -84,8 +98,13 @@ Near the top of the sketch:
 Besides the HTTP stream, the firmware sends frames as UDP datagrams to a reader
 that subscribes, as described in the interface. Which is faster depends on the
 link and the frame size. In testing, UDP reached a higher rate at large frame
-sizes but lost more frames, and the HTTP stream was steadier at small ones. The
-benchmark measures both on your link.
+sizes but lost more frames, and the HTTP stream was steadier at small ones. On
+a link with a slow round trip the HTTP stream is throttled and UDP is not: see
+"Getting more frames per second" in the interface document. The benchmark
+measures both on your link.
+
+The stream sends each frame from a copy, so a slow reader does not keep a
+still picture or the UDP video waiting for the sensor.
 
 ## One frame per frame
 

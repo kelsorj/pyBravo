@@ -646,6 +646,11 @@ for the error. `GET /api/vision/cameras` reports the same.
     it reports a port, the browser cannot reach it: allow it through the
     firewall, or forward it alongside the server's port. A page served over
     https cannot use it at all.
+  - *A network camera is slow at a strong signal.* `ping` it. A median well
+    above a few milliseconds, or replies arriving in bunches, throttles the
+    HTTP stream however strong the signal is. Set `transport: udp` on the
+    camera's entry in the camera list; see
+    [camera-firmware.md](camera-firmware.md#getting-more-frames-per-second).
   - *The camera's own rate is low.* Run `scripts/camera_benchmark.py` against
     the camera. It separates what the camera delivers from what the network
     carries. A network camera's rate is set by the size of each picture and the

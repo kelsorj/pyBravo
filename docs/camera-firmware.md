@@ -150,6 +150,14 @@ Frame size names: `qvga` 320×240, `cif` 400×296, `hvga` 480×320, `vga` 640×4
 | `fps` | Frames sent in the last second of streaming; `0` when nobody is reading |
 | `streaming` | Whether a reader is connected to `/stream` |
 | `rssi` | WiFi signal in dBm. Below about −70 the link, not the camera, limits the frame rate |
+| `send_ms`, `send_ms_max` | Time to send one stream frame, average and longest over the last second. Large beside `grab_ms` means the link is the limit |
+| `grab_ms` | Time to get one frame from the sensor, average over the last second |
+| `wifi_channel`, `wifi_phy`, `wifi_tx_dbm` | The channel joined, the WiFi generation in use (`b`, `g` or `n`) and the transmit power |
+| `wifi_ps` | WiFi power saving: `0` none, `1` light, `2` deep. Anything but `0` delays every answer to the camera |
+| `wifi_disconnects`, `wifi_last_disconnect` | How often the link has dropped since the camera started, and the reason code of the last drop |
+| `reset_reason` | Why the camera last started, as the chip's own code (`1` power on, `3` restart asked for, `4` crash, `9` supply dip) |
+| `sensor_on`, `xclk_mhz` | Whether the sensor is running, and its clock in MHz |
+| `ota` | Whether this camera accepts firmware updates over the network |
 | `time` | Camera clock now, on the same clock as `X-Timestamp` |
 
 **Lining frames up with robot events.** The camera clock starts at power-on and
@@ -174,6 +182,10 @@ clock. The difference is the offset it adds to every `X-Timestamp`.
 | `agc_gain` | 0–30 | Gain when `agc` is 0 |
 | `awb` | 0 or 1 | Automatic white balance |
 | `light` | 0–255 | Brightness of the light output, if the board has one wired |
+| `txpower` | 2–20, or 0 | WiFi transmit power in dBm; 0 is the radio's default |
+| `xclk` | 6–24 | Restart the sensor at this clock, in MHz. For tracing interference; a slower clock lowers the frame rate |
+| `sensor` | 0 or 1 | Stop or start the sensor and its clock. For link tests; nothing is streamed while it is stopped |
+| `wifi_ps` | 0, 1 or 2 | WiFi power saving, for testing. Not saved; the camera starts with none |
 | `kick_stream` | 1 | End the current stream |
 | `save` | 1 | Keep the current settings across restarts |
 | `reset` | 1 | Return to the built-in defaults and forget saved settings |
@@ -215,6 +227,19 @@ When the camera offers UDP video it measures that too, so the two can be
 compared on the same link. `--discover` lists every camera that answers the
 broadcast.
 
+## Measuring the link by itself
+
+`GET /speed?bytes=<n>` sends that many bytes as fast as the link takes them
+(default 262144, at most 4 MB), with the camera left out. Time it from the
+other end:
+
+```bash
+curl -o /dev/null -w '%{speed_download} bytes a second\n' http://192.168.0.50/speed
+```
+
+With `/bench` for the sensor and `send_ms` in `/info` for the stream, this says
+which of the three is slow.
+
 ## Getting more frames per second
 
 Frame rate is mostly frame size in bytes against what the WiFi link carries.
@@ -222,15 +247,44 @@ The sensor is rarely the limit: the supplied firmware's `/bench` reports how
 fast the sensor delivers frames with nothing sent, typically well above what
 the network carries.
 
+**The HTTP stream is throttled by the link's round trip, not only its speed.**
+The camera can have only a few kilobytes on their way before it must wait for
+them to be acknowledged, so the stream carries about that much per round trip.
+On a link with a 10 ms round trip that is around 17 frames a second at 800×600;
+at 50 ms it is under 4, with the same signal strength. `ping` the camera: a
+median well above a few milliseconds, or replies that arrive in bunches, is
+this. UDP video does not wait for acknowledgements. On one such link it carried
+11 to 15 frames a second where the HTTP stream carried 4 to 5. Set
+`transport: udp` on the camera's entry in the camera list.
+
 - Check `rssi` first. A weak signal caps everything; move the camera or fit its
   antenna.
 - Signal strength is not the whole story. A camera on a busy shared network, or
   sitting next to USB 3 devices, can show a good `rssi` and still carry little.
   A network of its own, a short hop from the computer, is the reliable fix.
 - Compare the HTTP stream with UDP video in the benchmark and use the faster.
+- A computer's own shared WiFi network is convenient and often a poor link:
+  the same radio also serves Bluetooth and nearby-device discovery, and sits
+  beside the computer's USB ports. A separate access point is steadier.
 - Stream at `svga` or `vga` and take a large picture only when it is needed.
 - Raise `quality` (a larger number) until the picture is just good enough.
 - Light the scene. A dark picture is noisy, and noise compresses badly.
+
+## Updating a camera over the network
+
+The supplied firmware accepts updates over WiFi once it has been built with an
+update password (`OTA_PASSWORD` in the untracked `secrets.h`) and flashed once
+over USB. From then on:
+
+```bash
+python scripts/camera_update.py 192.168.0.50
+```
+
+builds the firmware and sends it. The camera stops its video while an update
+arrives, restarts into the new firmware, and the script reports the version it
+then answers with. A megabyte takes about half a minute on a slow link. The
+password is read from `secrets.h` (or `PYBRAVO_CAMERA_OTA_PASSWORD`) and is
+never printed. A camera with no password set refuses every update.
 
 ## See also
 

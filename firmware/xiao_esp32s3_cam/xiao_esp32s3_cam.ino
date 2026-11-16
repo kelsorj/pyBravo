@@ -10,6 +10,7 @@
     http://<name>.local/capture     one JPEG (optionally ?framesize=uxga)
     http://<name>.local/info        identity and status, JSON
     http://<name>.local/control     settings (?var=...&val=...)
+    http://<name>.local/speed       raw network speed test (?bytes=...)
     http://<name>.local:81/stream   live video, multipart JPEG
     UDP 7651                        discovery responder
 
@@ -39,6 +40,7 @@
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 
 #include "secrets.h"
 
@@ -50,7 +52,7 @@ typedef esp_err_t (*UriHandler)(httpd_req_t *);
 // BUILD OPTIONS
 // ================================================================
 
-#define FIRMWARE_VERSION "2.0.0"
+#define FIRMWARE_VERSION "2.1.0"
 #define CAMERA_MODEL "xiao-esp32s3-sense"
 
 // 1 = compile in support for the XIAOML kit's 0.42" OLED. It is
@@ -61,9 +63,19 @@ typedef esp_err_t (*UriHandler)(httpd_req_t *);
 // Driven at 20 kHz so a rolling-shutter sensor shows no banding.
 #define LIGHT_PIN -1
 
-// 1 = accept firmware updates over the network. Needs OTA_PASSWORD
-// in secrets.h and a partition scheme with an OTA slot.
-#define ENABLE_OTA 0
+// 1 = compile in firmware updates over the network. They are accepted
+// only when OTA_PASSWORD in secrets.h is not empty, and need a
+// partition scheme with an update slot (the board's default has one).
+#define ENABLE_OTA 1
+
+// The sensor's clock. Its harmonics fall inside the 2.4 GHz WiFi band,
+// so a camera whose link is poor at a strong signal may do better at
+// another value. Changed with /control?var=xclk.
+#define DEFAULT_XCLK_MHZ 20
+
+// Room to copy one stream frame so the sensor is not held while the
+// frame goes out over the network.
+#define STREAM_COPY_BYTES (640UL * 1024UL)
 
 // Stream defaults, used until settings are saved with /control.
 #define DEFAULT_FRAMESIZE FRAMESIZE_SVGA
@@ -149,6 +161,8 @@ struct CameraSettings
   int agcGain;
   int awb;
   int light;
+  int xclkMhz;
+  int txPower;
 };
 
 static CameraSettings settings;
@@ -168,6 +182,8 @@ static void loadDefaultSettings()
   settings.agcGain = 0;
   settings.awb = 1;
   settings.light = 0;
+  settings.xclkMhz = DEFAULT_XCLK_MHZ;
+  settings.txPower = 0;
 }
 
 
@@ -204,6 +220,22 @@ static volatile uint32_t udpFpsTenths = 0;
 static volatile uint32_t frameSeq = 0;
 static volatile uint32_t fpsTenths = 0;
 static volatile uint32_t captureFailures = 0;
+
+// Link measurements, reported by /info so a slow camera can say why.
+static volatile uint32_t wifiDisconnects = 0;
+static volatile uint32_t wifiLastDisconnectReason = 0;
+static volatile uint32_t sendMsTenths = 0;
+static volatile uint32_t sendMsMax = 0;
+static volatile uint32_t grabMsTenths = 0;
+
+// False while the sensor and its clock are stopped for a link test.
+static volatile bool sensorRunning = true;
+static volatile bool otaActive = false;
+
+// Kept so the sensor can be restarted with another clock.
+static camera_config_t cameraConfig = {};
+
+static uint8_t *streamCopy = NULL;
 
 static bool wifiWasConnected = false;
 static bool crashLoopCleared = false;
@@ -552,6 +584,8 @@ static void saveSettings()
   prefs.putInt("agcg", settings.agcGain);
   prefs.putInt("awb", settings.awb);
   prefs.putInt("light", settings.light);
+  prefs.putInt("xclk", settings.xclkMhz);
+  prefs.putInt("txp", settings.txPower);
   prefs.putBool("saved", true);
 }
 
@@ -575,6 +609,8 @@ static void loadSavedSettings()
   settings.agcGain = prefs.getInt("agcg", settings.agcGain);
   settings.awb = prefs.getInt("awb", settings.awb);
   settings.light = prefs.getInt("light", settings.light);
+  settings.xclkMhz = constrain(prefs.getInt("xclk", settings.xclkMhz), 6, 24);
+  settings.txPower = constrain(prefs.getInt("txp", settings.txPower), 0, 20);
 
   if (settings.framesize > maxFramesize || settings.framesize < 0)
   {
@@ -606,6 +642,15 @@ static bool crashLoopDetected()
 // INFO JSON
 // ================================================================
 
+static bool otaEnabled()
+{
+#if ENABLE_OTA
+  return strlen(OTA_PASSWORD) > 0;
+#else
+  return false;
+#endif
+}
+
 static size_t buildInfoJson(char *out, size_t cap)
 {
   sensor_t *sensor = esp_camera_sensor_get();
@@ -618,6 +663,19 @@ static size_t buildInfoJson(char *out, size_t cap)
   formatNow(now, sizeof(now));
 
   uint32_t fps = streamActive ? fpsTenths : 0;
+
+  // What the link is doing, as far as this end can tell.
+  wifi_ap_record_t ap = {};
+  bool joined = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+  wifi_ps_type_t powerSave = WIFI_PS_NONE;
+  int8_t txQuarterDbm = 0;
+
+  esp_wifi_get_ps(&powerSave);
+  esp_wifi_get_max_tx_power(&txQuarterDbm);
+
+  const char *phy = !joined ? "none" : ap.phy_11n ? "n" : ap.phy_11g ? "g" : ap.phy_11b ? "b" : "other";
+  uint32_t sendTenths = streamActive ? sendMsTenths : 0;
+  uint32_t grabTenths = streamActive ? grabMsTenths : 0;
 
   int written = snprintf(
     out,
@@ -634,6 +692,11 @@ static size_t buildInfoJson(char *out, size_t cap)
     "\"free_heap\":%lu,\"free_psram\":%lu,"
     "\"aec\":%d,\"agc\":%d,\"awb\":%d,\"light\":%d,"
     "\"udp_stream\":true,\"udp_streaming\":%s,\"udp_fps\":%lu.%lu,"
+    "\"reset_reason\":%d,\"sensor_on\":%s,\"xclk_mhz\":%d,"
+    "\"wifi_channel\":%d,\"wifi_phy\":\"%s\",\"wifi_ps\":%d,\"wifi_tx_dbm\":%d,"
+    "\"wifi_disconnects\":%lu,\"wifi_last_disconnect\":%lu,"
+    "\"send_ms\":%lu.%lu,\"send_ms_max\":%lu,\"grab_ms\":%lu.%lu,"
+    "\"ota\":%s,"
     "\"time\":%s}",
     cameraId,
     hostName,
@@ -656,6 +719,21 @@ static size_t buildInfoJson(char *out, size_t cap)
     udpActive ? "true" : "false",
     (unsigned long)(udpFpsTenths / 10),
     (unsigned long)(udpFpsTenths % 10),
+    (int)esp_reset_reason(),
+    sensorRunning ? "true" : "false",
+    settings.xclkMhz,
+    joined ? (int)ap.primary : 0,
+    phy,
+    (int)powerSave,
+    (int)(txQuarterDbm / 4),
+    (unsigned long)wifiDisconnects,
+    (unsigned long)wifiLastDisconnectReason,
+    (unsigned long)(sendTenths / 10),
+    (unsigned long)(sendTenths % 10),
+    (unsigned long)sendMsMax,
+    (unsigned long)(grabTenths / 10),
+    (unsigned long)(grabTenths % 10),
+    otaEnabled() ? "true" : "false",
     now
   );
 
@@ -728,7 +806,7 @@ static esp_err_t indexHandler(httpd_req_t *req)
 
 static esp_err_t sendInfo(httpd_req_t *req)
 {
-  char json[768];
+  char json[1152];
   size_t length = buildInfoJson(json, sizeof(json));
 
   httpd_resp_set_type(req, "application/json");
@@ -782,6 +860,12 @@ static esp_err_t captureHandler(httpd_req_t *req)
   if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(6000)) != pdTRUE)
   {
     return sendError(req, "503 Service Unavailable", "{\"error\":\"camera busy\"}");
+  }
+
+  if (!sensorRunning)
+  {
+    xSemaphoreGive(cameraMutex);
+    return sendError(req, "503 Service Unavailable", "{\"error\":\"sensor stopped\"}");
   }
 
   sensor_t *sensor = esp_camera_sensor_get();
@@ -866,6 +950,12 @@ static esp_err_t benchHandler(httpd_req_t *req)
     return sendError(req, "503 Service Unavailable", "{\"error\":\"camera busy\"}");
   }
 
+  if (!sensorRunning)
+  {
+    xSemaphoreGive(cameraMutex);
+    return sendError(req, "503 Service Unavailable", "{\"error\":\"sensor stopped\"}");
+  }
+
   // The first frame may already be waiting; start timing after it.
   discardFramesLocked(1);
 
@@ -917,6 +1007,103 @@ static esp_err_t benchHandler(httpd_req_t *req)
   httpd_resp_set_type(req, "application/json");
   setCommonHeaders(req);
   return httpd_resp_send(req, json, length);
+}
+
+
+// ================================================================
+// NETWORK SPEED TEST
+// ================================================================
+
+// Sends bytes as fast as the link takes them, with the camera taken
+// out of the picture. Time it from the other end:
+//   curl -o /dev/null -w '%{speed_download}' http://<camera>/speed
+static esp_err_t speedHandler(httpd_req_t *req)
+{
+  static uint8_t block[4096];
+  char query[48];
+  char value[16];
+  uint32_t bytes = 262144;
+
+  if (
+    httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+    httpd_query_key_value(query, "bytes", value, sizeof(value)) == ESP_OK
+  )
+  {
+    bytes = (uint32_t)constrain(atol(value), 4096L, 4L * 1024L * 1024L);
+  }
+
+  memset(block, 0x55, sizeof(block));
+
+  httpd_resp_set_type(req, "application/octet-stream");
+  setCommonHeaders(req);
+
+  while (bytes > 0)
+  {
+    size_t chunk = bytes > sizeof(block) ? sizeof(block) : bytes;
+
+    if (httpd_resp_send_chunk(req, (const char *)block, chunk) != ESP_OK)
+    {
+      return ESP_FAIL;
+    }
+
+    bytes -= chunk;
+  }
+
+  return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+
+// ================================================================
+// SENSOR CLOCK AND RADIO
+// ================================================================
+
+static void applyTxPower()
+{
+  if (settings.txPower > 0)
+  {
+    // The radio takes quarter-dBm steps.
+    esp_wifi_set_max_tx_power((int8_t)(settings.txPower * 4));
+  }
+}
+
+// Call with cameraMutex held. Stops the sensor and its clock.
+static void stopSensorLocked()
+{
+  if (sensorRunning)
+  {
+    esp_camera_deinit();
+    sensorRunning = false;
+  }
+}
+
+// Call with cameraMutex held. Starts the sensor at the clock in the
+// settings, falling back to the default clock if that one fails.
+static bool startSensorLocked()
+{
+  if (sensorRunning)
+  {
+    esp_camera_deinit();
+    sensorRunning = false;
+  }
+
+  cameraConfig.xclk_freq_hz = settings.xclkMhz * 1000000;
+
+  if (esp_camera_init(&cameraConfig) != ESP_OK)
+  {
+    Serial.printf("Sensor did not start at %d MHz, going back to %d MHz\n", settings.xclkMhz, DEFAULT_XCLK_MHZ);
+    settings.xclkMhz = DEFAULT_XCLK_MHZ;
+    cameraConfig.xclk_freq_hz = DEFAULT_XCLK_MHZ * 1000000;
+
+    if (esp_camera_init(&cameraConfig) != ESP_OK)
+    {
+      return false;
+    }
+  }
+
+  sensorRunning = true;
+  applySettingsLocked();
+  discardFramesLocked(2);
+  return true;
 }
 
 
@@ -1007,6 +1194,57 @@ static bool applyControl(const char *var, const char *valueText)
     settings.light = constrain(value, 0, 255);
     applyLight();
     return true;
+  }
+  else if (strcmp(var, "txpower") == 0)
+  {
+    // 0 leaves the radio at its default; otherwise dBm.
+    settings.txPower = value <= 0 ? 0 : constrain(value, 2, 20);
+
+    if (settings.txPower > 0)
+    {
+      applyTxPower();
+    }
+    else
+    {
+      esp_wifi_set_max_tx_power(80);
+    }
+
+    return true;
+  }
+  else if (strcmp(var, "wifi_ps") == 0)
+  {
+    // For testing only: 0 none, 1 light, 2 deep. Not saved.
+    esp_wifi_set_ps(value <= 0 ? WIFI_PS_NONE : value == 1 ? WIFI_PS_MIN_MODEM : WIFI_PS_MAX_MODEM);
+    return true;
+  }
+  else if (strcmp(var, "sensor") == 0 || strcmp(var, "xclk") == 0)
+  {
+    // Stop or start the sensor and its clock, or restart it at another
+    // clock. With the sensor stopped, /speed shows what the link does
+    // without the sensor's clock running beside the antenna.
+    if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(8000)) != pdTRUE)
+    {
+      return false;
+    }
+
+    bool ok = true;
+
+    if (strcmp(var, "xclk") == 0)
+    {
+      settings.xclkMhz = constrain(value, 6, 24);
+      ok = startSensorLocked();
+    }
+    else if (value)
+    {
+      ok = startSensorLocked();
+    }
+    else
+    {
+      stopSensorLocked();
+    }
+
+    xSemaphoreGive(cameraMutex);
+    return ok;
   }
   else
   {
@@ -1131,6 +1369,9 @@ static esp_err_t streamHandler(httpd_req_t *req)
 
   uint32_t windowStart = millis();
   uint32_t windowFrames = 0;
+  uint32_t windowSendUs = 0;
+  uint32_t windowSendMaxMs = 0;
+  uint32_t windowGrabUs = 0;
   char header[192];
 
   while (!kickRequested)
@@ -1142,7 +1383,19 @@ static esp_err_t streamHandler(httpd_req_t *req)
       continue;
     }
 
+    if (!sensorRunning || otaActive)
+    {
+      // Nothing to send while the sensor is stopped or an update is
+      // arriving. The reader stays connected and waits.
+      xSemaphoreGive(cameraMutex);
+      delay(100);
+      continue;
+    }
+
+    int64_t grabStart = esp_timer_get_time();
     camera_fb_t *fb = esp_camera_fb_get();
+
+    windowGrabUs += (uint32_t)(esp_timer_get_time() - grabStart);
 
     if (!fb)
     {
@@ -1166,6 +1419,19 @@ static esp_err_t streamHandler(httpd_req_t *req)
     formatTimeval(fb->timestamp, timestamp, sizeof(timestamp));
 
     size_t jpegLength = firstJpegLength(fb->buf, fb->len);
+    const uint8_t *payload = fb->buf;
+    bool holdingSensor = true;
+
+    // Send from a copy so a slow link does not keep the sensor from a
+    // still picture or the UDP video while this frame goes out.
+    if (streamCopy && jpegLength <= STREAM_COPY_BYTES)
+    {
+      memcpy(streamCopy, fb->buf, jpegLength);
+      payload = streamCopy;
+      esp_camera_fb_return(fb);
+      xSemaphoreGive(cameraMutex);
+      holdingSensor = false;
+    }
 
     // Boundary and part headers go out as one write.
     int headerLength = snprintf(
@@ -1181,15 +1447,22 @@ static esp_err_t streamHandler(httpd_req_t *req)
       (unsigned long)nextFrameSeq()
     );
 
+    int64_t sendStart = esp_timer_get_time();
+
     result = httpd_resp_send_chunk(req, header, headerLength);
 
     if (result == ESP_OK)
     {
-      result = httpd_resp_send_chunk(req, (const char *)fb->buf, jpegLength);
+      result = httpd_resp_send_chunk(req, (const char *)payload, jpegLength);
     }
 
-    esp_camera_fb_return(fb);
-    xSemaphoreGive(cameraMutex);
+    uint32_t sendUs = (uint32_t)(esp_timer_get_time() - sendStart);
+
+    if (holdingSensor)
+    {
+      esp_camera_fb_return(fb);
+      xSemaphoreGive(cameraMutex);
+    }
 
     if (result != ESP_OK)
     {
@@ -1197,14 +1470,26 @@ static esp_err_t streamHandler(httpd_req_t *req)
     }
 
     windowFrames++;
+    windowSendUs += sendUs;
+
+    if (sendUs / 1000 > windowSendMaxMs)
+    {
+      windowSendMaxMs = sendUs / 1000;
+    }
 
     uint32_t windowElapsed = millis() - windowStart;
 
     if (windowElapsed >= 1000)
     {
       fpsTenths = (windowFrames * 10000UL) / windowElapsed;
+      sendMsTenths = windowSendUs / windowFrames / 100;
+      grabMsTenths = windowGrabUs / windowFrames / 100;
+      sendMsMax = windowSendMaxMs;
       windowStart = millis();
       windowFrames = 0;
+      windowSendUs = 0;
+      windowGrabUs = 0;
+      windowSendMaxMs = 0;
     }
 
     // Blocking for at least a tick lets a waiting /capture take the
@@ -1293,7 +1578,7 @@ static void udpStreamTask(void *unused)
 
   for (;;)
   {
-    if (sock < 0 || !udpSubscribed() || WiFi.status() != WL_CONNECTED)
+    if (sock < 0 || !udpSubscribed() || WiFi.status() != WL_CONNECTED || !sensorRunning || otaActive)
     {
       udpActive = false;
       udpFpsTenths = 0;
@@ -1422,6 +1707,7 @@ static void startServers()
     registerUri(webServer, "/info", infoHandler);
     registerUri(webServer, "/control", controlHandler);
     registerUri(webServer, "/bench", benchHandler);
+    registerUri(webServer, "/speed", speedHandler);
     Serial.println("Web server started");
   }
   else
@@ -1457,8 +1743,9 @@ static void startServers()
 
 static bool initCamera()
 {
-  camera_config_t config = {};
+  camera_config_t &config = cameraConfig;
 
+  config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
 
@@ -1480,7 +1767,7 @@ static bool initCamera()
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
 
-  config.xclk_freq_hz = 20000000;
+  config.xclk_freq_hz = settings.xclkMhz * 1000000;
   config.pixel_format = PIXFORMAT_JPEG;
   config.jpeg_quality = 10;
 
@@ -1510,12 +1797,26 @@ static bool initCamera()
 
   esp_err_t err = esp_camera_init(&config);
 
+  if (err != ESP_OK && settings.xclkMhz != DEFAULT_XCLK_MHZ)
+  {
+    Serial.printf("Sensor did not start at %d MHz, trying %d MHz\n", settings.xclkMhz, DEFAULT_XCLK_MHZ);
+    settings.xclkMhz = DEFAULT_XCLK_MHZ;
+    config.xclk_freq_hz = DEFAULT_XCLK_MHZ * 1000000;
+    err = esp_camera_init(&config);
+  }
+
   if (err != ESP_OK)
   {
     Serial.printf("Camera initialization failed: 0x%x\n", err);
     return false;
   }
 
+  if (psramFound() && streamCopy == NULL)
+  {
+    streamCopy = (uint8_t *)ps_malloc(STREAM_COPY_BYTES);
+  }
+
+  sensorRunning = true;
   return true;
 }
 
@@ -1611,7 +1912,7 @@ static void handleDiscovery()
     return;
   }
 
-  char json[768];
+  char json[1152];
   size_t jsonLength = buildInfoJson(json, sizeof(json));
 
   discoveryUdp.beginPacket(discoveryUdp.remoteIP(), discoveryUdp.remotePort());
@@ -1649,11 +1950,28 @@ static void onWiFiConnected()
   printNetworkInfo();
 }
 
+static void onWiFiEvent(arduino_event_id_t event, arduino_event_info_t info)
+{
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+  {
+    wifiDisconnects = wifiDisconnects + 1;
+    wifiLastDisconnectReason = info.wifi_sta_disconnected.reason;
+  }
+  else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP)
+  {
+    // Power saving is set per connection by some access points' rules;
+    // say it again each time one is made.
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    applyTxPower();
+  }
+}
+
 static bool connectWiFi(unsigned long timeoutMs)
 {
   Serial.printf("Connecting to WiFi: %s\n", WIFI_SSID);
   oledDisplay("XIAO CAM", "WIFI...", "CONNECTING");
 
+  WiFi.onEvent(onWiFiEvent);
   WiFi.mode(WIFI_STA);
 
   // Power saving costs frame rate.
@@ -1780,6 +2098,20 @@ void setup()
   }
 #endif
 
+  // Settings come first: the sensor's clock is one of them.
+  loadDefaultSettings();
+
+  bool ignoreSaved = crashLoopDetected();
+
+  if (ignoreSaved)
+  {
+    Serial.println("Repeated crashes: ignoring saved settings");
+  }
+  else
+  {
+    loadSavedSettings();
+  }
+
   oledDisplay("XIAO CAM", "CAMERA...", "");
   Serial.println("Initializing camera...");
 
@@ -1791,15 +2123,10 @@ void setup()
     ESP.restart();
   }
 
-  loadDefaultSettings();
-
-  if (crashLoopDetected())
+  // The frame size limit is only known once the sensor has started.
+  if (settings.framesize > maxFramesize || settings.framesize < 0)
   {
-    Serial.println("Repeated crashes: ignoring saved settings");
-  }
-  else
-  {
-    loadSavedSettings();
+    settings.framesize = DEFAULT_FRAMESIZE;
   }
 
   xSemaphoreTake(cameraMutex, portMAX_DELAY);
@@ -1825,6 +2152,12 @@ void setup()
   {
     ArduinoOTA.setHostname(hostName);
     ArduinoOTA.setPassword(OTA_PASSWORD);
+
+    // Video stops while an update arrives: it needs the link and the
+    // memory, and a half-written update is worse than a paused picture.
+    ArduinoOTA.onStart([]() { otaActive = true; Serial.println("Network update starting"); });
+    ArduinoOTA.onEnd([]() { Serial.println("Network update received, restarting"); });
+    ArduinoOTA.onError([](ota_error_t error) { otaActive = false; Serial.printf("Network update failed: %u\n", error); });
     ArduinoOTA.begin();
     Serial.println("Network update enabled");
   }
