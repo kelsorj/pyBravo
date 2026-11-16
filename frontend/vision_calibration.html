@@ -811,7 +811,17 @@
 
     function setPreviewStream(path, elementId, label) {
       const frame = document.getElementById(elementId);
-      frame.innerHTML = `<img src="${path}?t=${Date.now()}" alt="${label} preview">`;
+      const image = document.createElement('img');
+      image.alt = `${label} preview`;
+      // A stream the service has nothing to send for is refused; say so instead of leaving a broken picture.
+      image.onerror = () => {
+        const note = document.createElement('div');
+        note.className = 'preview-placeholder';
+        note.textContent = `No ${label} picture is available.`;
+        frame.replaceChildren(note);
+      };
+      image.src = `${path}?t=${Date.now()}`;
+      frame.replaceChildren(image);
     }
 
     async function loadPreview() {

@@ -664,6 +664,10 @@ cards (see [hardware-setup.md](hardware-setup.md#deck-position-cards)).
   can be read.
 - **Only the large markers are read.** The small ones are too few pixels
   across. The large ones are enough if several cards are in view.
+- **"The camera's larger picture does not show the same view".** Something
+  moved between the live picture and the full-size one, or the camera crops
+  its full-size picture. The live picture alone was used. Press **Find Cards**
+  again with everything still.
 - **"Card N is left out".** The message says why when it can: turned round, or
   on another position. "Does not line up with the others" means it is not
   seated flat in its position, or is raised without that being entered under
@@ -679,6 +683,16 @@ cards (see [hardware-setup.md](hardware-setup.md#deck-position-cards)).
   not where a plate would be: check they are pushed into the same corner of
   their pads that a plate seats against, and that the deck locations are
   taught.
+
+## The vision service is slow to stop
+
+It stops on one interrupt (Ctrl-C, or the signal a launcher sends). With a
+live view open somewhere it takes about three seconds, which is how long open
+video streams are given to end; with none it is immediate. A service that
+lingers longer than that is an old one: before this was fixed, the depth
+preview on the Vision Calibration page, with no depth camera attached, left a
+thread running that kept the service alive after it had closed its port. End
+it once by hand and start it again.
 
 ## The UI loads but positions and status never update
 

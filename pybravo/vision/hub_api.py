@@ -265,6 +265,29 @@ def _card_corners(request: dict[str, Any]) -> dict[int, list[float]]:
     return corners
 
 
+async def _with_larger_picture(camera_id: str, markers: list[dict[str, Any]], mirrored: bool,
+                               size: tuple[int, int]) -> tuple[list[dict[str, Any]], str]:
+    """Read the cards in the camera's largest still as well, if it has one, and add what that gives.
+
+    Taking the still pauses a network camera's stream for about a second.
+    Anything that goes wrong leaves the markers as they were, with a sentence saying why.
+    """
+    source = _source(camera_id)
+    if not source.largest_still:
+        return markers, ""
+    try:
+        frame = await asyncio.to_thread(partial(source.still, framesize=source.largest_still))
+    except CameraError as exc:
+        return markers, f"A larger picture could not be taken, so only the live picture was read: {exc}"
+    image = await asyncio.to_thread(checks.decode, frame.jpeg)
+    if image is None or image.shape[1] <= size[0]:
+        return markers, ""
+    larger = await asyncio.to_thread(card_reader.read_markers, image)
+    if markers and larger["markers"] and larger["mirrored"] != mirrored:
+        return markers, "The camera's larger picture is the other way round from its live picture, so it was not used."
+    return card_reader.add_larger_picture(markers, size, larger["markers"], (image.shape[1], image.shape[0]))
+
+
 @router.post("/cameras/{camera_id}/calibration/cards")
 async def camera_calibration_from_cards(camera_id: str, request: dict[str, Any]) -> dict[str, Any]:
     """Read the printed deck cards in the camera's picture and place the camera from them. Saves nothing.
@@ -272,7 +295,11 @@ async def camera_calibration_from_cards(camera_id: str, request: dict[str, Any])
     ``cards`` gives the A1 corner of a card seated on each deck position, in
     machine millimetres with Z up. ``at`` picks the buffered picture nearest
     that moment, so the cards are read in the picture a person is looking at;
-    without it the newest picture is used. The answer lists every marker
+    without it the newest picture is used. A camera that can take a larger
+    still of the same view is asked for one, and markers too small to read in
+    the live picture are read there (``larger_picture: false`` skips this; it
+    pauses a network camera's stream for about a second). Everything is given
+    in the live picture's pixels. The answer lists every marker
     read, the cards used and left out, the points for a later save, and the
     fit, which is null when the cards cannot place the camera.
     """
@@ -294,10 +321,16 @@ async def camera_calibration_from_cards(camera_id: str, request: dict[str, Any])
     height, width = image.shape[:2]
     try:
         read = await asyncio.to_thread(card_reader.read_markers, image)
-        result = await asyncio.to_thread(card_reader.solve_from_cards, read["markers"], corners, width, height,
+        markers, larger_note = read["markers"], ""
+        if request.get("larger_picture", True):
+            markers, larger_note = await _with_larger_picture(camera_id, markers, read["mirrored"], (width, height))
+        result = await asyncio.to_thread(card_reader.solve_from_cards, markers, corners, width, height,
                                          float(hint) if hint else None)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    read["markers"] = markers
+    if larger_note:
+        result["messages"].insert(0, larger_note)
     solution = result["solution"]
     # "Could be out by any amount" is not a number JSON can carry: it goes as null.
     steadiness = result["steadiness"] and {key: value if math.isfinite(value) else None

@@ -870,8 +870,11 @@ running or the camera has no frame.
 
 **Placing a camera from the deck cards.** The body is optional: `at` (the capture time of the picture
 to read, from a frame's `X-Captured-At` header, so the cards are read in the picture on screen),
-`card_thickness_mm`, and `raised_mm` (a height per deck position for a card laid on something, such as
-`{"5": 14.4}`). A card is taken to lie in the middle of its pad, as a plate does. The response has `calibration` (the fit, as from `/calibration/solve`, or `null`
+`card_thickness_mm`, `raised_mm` (a height per deck position for a card laid on something, such as
+`{"5": 14.4}`), and `larger_picture` (default `true`: a camera that can take a larger still of the same
+view is asked for one, markers too small for the live picture are read there, and a network camera's
+stream pauses for about a second). A card is taken to lie in the middle of its pad, as a plate does.
+Pixel positions in the response are always the live picture's. The response has `calibration` (the fit, as from `/calibration/solve`, or `null`
 with `problem` saying why), `points` (send these to the PUT route to save), `markers` (every marker read:
 `id`, `position`, `role`, four `corners` in pixels), `cards` (per card: `markers_read`, `markers_used`,
 `used`, `error_px`, `note`), `standing` (positions whose standing marker was seen), `steadiness`

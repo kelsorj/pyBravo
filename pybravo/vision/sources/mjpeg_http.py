@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -27,6 +28,8 @@ class MjpegHttpSource(CameraSource):
     """
 
     kind = "mjpeg_http"
+    # The sensor's full size. Smaller sizes are the same view scaled down.
+    largest_still = "uxga"
 
     def __init__(self, camera_id: str, url: str, *, transport: str = "http", stream_url: str | None = None,
                  fps: int | None = None, timeout_s: float = 5.0, udp_port: int = DISCOVERY_PORT, **common) -> None:
@@ -123,12 +126,23 @@ class MjpegHttpSource(CameraSource):
             logger.debug("Camera %s: could not reclaim the stream: %s", self.id, exc)
 
     def _interrupt(self) -> None:
+        """Wake the thread reading the stream, without waiting for it.
+
+        Shutting the socket down makes the read in progress return at once.
+        Closing the response from here would not do: it waits for that read,
+        which is as long as the camera takes to send, or to time out.
+        """
         response = self._response
-        if response is not None:
-            try:
+        if response is None:
+            return
+        connection = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+        try:
+            if connection is not None:
+                connection.shutdown(socket.SHUT_RDWR)
+            else:
                 response.close()
-            except OSError:
-                pass
+        except OSError:
+            pass
 
     # -- on request --------------------------------------------------------
 

@@ -756,6 +756,12 @@ Things to know:
 
 - Reading needs the markers to be several pixels to a cell. From a low camera,
   or a small picture, only the large position markers are read, or none.
+- A network camera is also asked for one full-size picture, which shows the
+  same view as its live picture in more detail, and markers too small to read
+  in the live picture are read there. Its stream pauses for about a second.
+  The full-size picture is used only if the markers read in both pictures are
+  in the same place in both; otherwise the result says it was left out. The
+  position found is for the live picture either way.
 - The cards say nothing a camera could not get from points marked by hand.
   They save the clicking and give many more points.
 - A camera with a flip setting on sends a mirror image. The cards are still

@@ -234,3 +234,66 @@ def test_a_marker_gives_its_four_corners_as_points_on_the_card(turned):
             x, y = deck_cards.CARD_WIDTH_MM - x, deck_cards.CARD_HEIGHT_MM - y
         assert point["world"] == pytest.approx([100.0 + x, 200.0 + y, -140.0]) and point["pixel"] == pixel
         assert point["card"] == 3 and point["marker"] == 30 and point["label"].startswith("Card 3, small marker 0, corner")
+
+
+# -- a camera's larger still --------------------------------------------------------------
+
+SMALL = view(elevation=35.0, distance=900.0, width=800, focal=600.0)
+LARGE = view(elevation=35.0, distance=900.0, width=1600, focal=1200.0)       # the same view at twice the size
+
+
+def corner_errors(markers, camera):
+    """How far each marker's corners are from where ``camera`` sees them, at worst, by marker number."""
+    errors = {}
+    for marker in markers:
+        printed = next(item for item in deck_cards.card_layout(marker["position"])["markers"] if item["id"] == marker["id"])
+        ox, oy, oz = ORIGINS[marker["position"]]
+        truth = camera.project([[ox + x, oy + y, oz] for x, y in deck_cards.marker_corners_mm(printed)])
+        errors[marker["id"]] = float(np.linalg.norm(np.asarray(marker["corners"]) - truth, axis=1).max())
+    return errors
+
+
+def test_a_larger_picture_of_the_same_view_adds_the_markers_too_small_to_read_in_the_live_one():
+    live = card_reader.read_markers(picture(SMALL))["markers"]
+    still = card_reader.read_markers(picture(LARGE))["markers"]
+    merged, note = card_reader.add_larger_picture(live, (800, 600), still, (1600, 1200))
+    gained = len(merged) - len(live)
+    assert gained >= 5 and note == f"A larger picture (1600 × 1200) was read as well and gave {gained} more markers."
+    assert {marker["id"] for marker in merged} == {marker["id"] for marker in live} | {marker["id"] for marker in still}
+    # Everything is given in the live picture's pixels, where the camera's position will be used.
+    assert max(corner_errors(merged, SMALL).values()) < 2.0
+    # And the camera placed from the lot is pinned down better than from the live picture alone.
+    alone = card_reader.solve_from_cards(live, ORIGINS, 800, 600)
+    together = card_reader.solve_from_cards(merged, ORIGINS, 800, 600)
+    assert together["steadiness"]["deck_px"] < alone["steadiness"]["deck_px"]
+    assert out_by(together, SMALL) < 1.5
+
+
+def test_a_larger_picture_that_does_not_show_the_same_view_is_left_out():
+    live = card_reader.read_markers(picture(SMALL))["markers"]
+    moved = view(elevation=38.0, distance=880.0, width=1600, focal=1200.0)          # the camera was knocked in between
+    elsewhere = card_reader.read_markers(picture(moved))["markers"]
+    merged, note = card_reader.add_larger_picture(live, (800, 600), elsewhere, (1600, 1200))
+    assert merged == live and "does not show the same view" in note
+
+    cropped = view(elevation=35.0, distance=900.0, width=1600, focal=1500.0)        # a still that is a crop, not the whole view
+    merged, note = card_reader.add_larger_picture(live, (800, 600), card_reader.read_markers(picture(cropped))["markers"],
+                                                  (1600, 1200))
+    assert merged == live and "does not show the same view" in note
+
+    still = card_reader.read_markers(picture(LARGE))["markers"]
+    merged, note = card_reader.add_larger_picture(live, (800, 600), still, (1600, 900))
+    assert merged == live and "different shape" in note
+
+
+def test_a_larger_picture_is_not_believed_without_a_marker_in_common_or_when_it_is_no_larger():
+    live = card_reader.read_markers(picture(SMALL))["markers"]
+    still = card_reader.read_markers(picture(LARGE))["markers"]
+    shared = {marker["id"] for marker in live}
+    others = [marker for marker in still if marker["id"] not in shared]
+    assert others
+    merged, note = card_reader.add_larger_picture(live, (800, 600), others, (1600, 1200))
+    assert merged == live and "No marker was read in both" in note
+    assert card_reader.add_larger_picture([], (800, 600), still, (1600, 1200))[0] == []
+    assert card_reader.add_larger_picture(live, (800, 600), live, (800, 600)) == (live, "")
+    assert card_reader.add_larger_picture(live, (800, 600), [], (1600, 1200)) == (live, "")

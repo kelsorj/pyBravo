@@ -14,10 +14,12 @@ from pybravo.bravo import Bravo
 from pybravo.types import Axis
 from pybravo.vision import deck_cards, hub_api
 from pybravo.vision.config import CameraConfig
+from pybravo.vision.frames import Frame
 from pybravo.vision.hub import CameraHub
+from pybravo.vision.sources import CameraError
 from pybravo.web import vision_routes, vision_scene
 from tests.fakes import cards, render
-from tests.test_card_reader import ALL_NINE, CAMERA, CHECK, ORIGINS, PADS, finish
+from tests.test_card_reader import ALL_NINE, CAMERA, CHECK, LARGE, ORIGINS, PADS, SMALL, finish, picture, view
 from tests.test_vision_deck_check_routes import ShownSource
 from tests.test_vision_pose import camera_at
 
@@ -197,6 +199,76 @@ async def test_an_unknown_camera_is_not_found(hub):
     with pytest.raises(HTTPException) as missing:
         await hub_api.camera_calibration_from_cards("nowhere", {"cards": PLACES})
     assert missing.value.status_code == 404
+
+
+# -- a camera with a larger still ---------------------------------------------------------
+
+
+class StillSource(ShownSource):
+    """A camera whose still is a larger picture than its live one, as a network camera's is."""
+
+    largest_still = "full"
+    large = None
+    fail = False
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.asked = []
+
+    def still(self, **options):
+        self.asked.append(options)
+        if self.fail:
+            raise CameraError("the camera is busy")
+        now = time.time()
+        return Frame(render.jpeg(self.large), 1, now, now)
+
+
+@pytest.fixture
+def still_hub(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYBRAVO_CAMERA_CALIBRATION_FILE", str(tmp_path / "calibration.yaml"))
+    hub = CameraHub([CameraConfig("side", "synthetic")], factory=StillSource)
+    hub.start()
+    hub_api.set_hub(hub)
+    yield hub
+    hub.stop()
+    hub_api.set_hub(None)
+
+
+async def test_the_service_reads_the_cameras_larger_still_as_well_and_answers_in_the_live_pictures_pixels(still_hub):
+    source = still_hub.get("side")
+    source.show(picture(SMALL))
+    source.large = picture(LARGE)
+    alone = await hub_api.camera_calibration_from_cards("side", {"cards": PLACES, "larger_picture": False})
+    assert source.asked == [] and not any("larger picture" in message for message in alone["messages"])
+
+    both = await hub_api.camera_calibration_from_cards("side", {"cards": PLACES})
+    assert source.asked == [{"framesize": "full"}]
+    assert len(both["markers"]) >= len(alone["markers"]) + 5
+    assert both["messages"][0].startswith("A larger picture (1600 × 1200) was read as well and gave ")
+    assert (both["width"], both["height"]) == (800, 600)
+    assert all(0 <= point["pixel"][0] < 800 and 0 <= point["pixel"][1] < 600 for point in both["points"])
+    assert both["calibration"]["model"]["width"] == 800 and both["calibration"]["quality"] == "good"
+    assert both["steadiness"]["deck_px"] < alone["steadiness"]["deck_px"]
+
+
+async def test_a_still_that_cannot_be_taken_or_shows_another_view_leaves_the_live_picture_to_stand(still_hub):
+    source = still_hub.get("side")
+    source.show(picture(SMALL))
+    source.fail = True
+    result = await hub_api.camera_calibration_from_cards("side", {"cards": PLACES})
+    assert result["messages"][0] == ("A larger picture could not be taken, so only the live picture was read: "
+                                     "the camera is busy")
+    assert result["calibration"] is not None
+
+    source.fail = False
+    source.large = picture(view(elevation=38.0, distance=880.0, width=1600, focal=1200.0))
+    moved = await hub_api.camera_calibration_from_cards("side", {"cards": PLACES})
+    assert "does not show the same view" in moved["messages"][0]
+    assert len(moved["markers"]) == len(result["markers"])
+
+    source.large = picture(SMALL)                                       # a "still" no larger than the live picture
+    same = await hub_api.camera_calibration_from_cards("side", {"cards": PLACES})
+    assert not any("larger picture" in message for message in same["messages"])
 
 
 # -- through the main server ------------------------------------------------------------

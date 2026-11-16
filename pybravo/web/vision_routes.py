@@ -168,9 +168,11 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
         """Reads the deck position cards in the camera's picture and fits the camera to them.
 
         Body, all optional: ``at`` (the capture time of the picture to read, from a frame's
-        ``X-Captured-At``), ``card_thickness_mm``, and ``raised_mm`` (a height per deck position for a
-        card stood on something, such as ``{"5": 14.4}``). A card is taken to lie in the middle of its
-        pad, as a plate does.
+        ``X-Captured-At``), ``card_thickness_mm``, ``raised_mm`` (a height per deck position for a
+        card stood on something, such as ``{"5": 14.4}``), and ``larger_picture`` (default true: a
+        camera that can take a larger still of the same view is asked for one, which reads markers too
+        small for the live picture and pauses a network camera's stream for about a second). A card is
+        taken to lie in the middle of its pad, as a plate does.
 
         Nothing is saved and nothing moves. ``calibration`` is the fit, or null with ``problem`` saying
         why; ``points`` can be sent to the save route as they are. A card that does not line up with the
@@ -187,7 +189,8 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not placed["cards"]:
             raise HTTPException(status_code=409, detail="No deck location is taught, so a card cannot be placed")
-        payload = {"cards": placed["cards"], "at": body.get("at"), "focal_hint_px": body.get("focal_hint_px")}
+        payload = {"cards": placed["cards"], "at": body.get("at"), "focal_hint_px": body.get("focal_hint_px"),
+                   "larger_picture": body.get("larger_picture", True)}
         result = await _json(f"/cameras/{camera_id}/calibration/cards", method="POST", payload=payload, timeout=60.0)
         result["placed"] = {key: placed[key] for key in ("card_thickness_mm", "raised_mm")}
         return result

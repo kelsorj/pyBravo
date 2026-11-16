@@ -38,9 +38,16 @@ AGREE_PX = 40.0
 # can tell, is reported as loose. Checked on the deck and this far above it.
 LOOSE_PX = 3.0
 PROBE_HEIGHT_MM = 60.0
-# Small pictures are also read enlarged, which finds markers a few pixels
-# across that the detector otherwise passes over.
-ENLARGE_BELOW_PX = 1000
+# A picture is also read enlarged, which finds markers a few pixels across
+# that the detector otherwise passes over: twice the size, and for a small
+# picture three times as well. Measured on real pictures, this reads more than
+# any change to the detector's own settings, and reads nothing that is not there.
+ENLARGE_TWICE_BELOW_PX = 2000
+ENLARGE_THRICE_BELOW_PX = 1000
+# A camera's larger still is used beside its live picture only if the markers
+# read in both are in the same place in both, to within this, once the still
+# is brought to the live picture's size.
+SAME_VIEW_PX = 3.0
 _MARKER_NAMES = {"position": "position marker"}
 
 
@@ -65,11 +72,13 @@ def _detect(grey: np.ndarray) -> dict[int, np.ndarray]:
 
 def _detect_at_scales(grey: np.ndarray) -> dict[int, np.ndarray]:
     found = _detect(grey)
-    if max(grey.shape) < ENLARGE_BELOW_PX:
-        enlarged = cv2.resize(grey, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+    longest = max(grey.shape)
+    factors = (2, 3) if longest < ENLARGE_THRICE_BELOW_PX else (2,) if longest < ENLARGE_TWICE_BELOW_PX else ()
+    for factor in factors:
+        enlarged = cv2.resize(grey, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
         for marker_id, quad in _detect(enlarged).items():
-            # Pixel centres: a point at x in the picture is at 2x + 0.5 in the enlarged one.
-            found.setdefault(marker_id, (quad - 0.5) / 2.0)
+            # Pixel centres: a point at x in the picture is at factor * x + (factor - 1) / 2 in the enlarged one.
+            found.setdefault(marker_id, (quad - (factor - 1) / 2.0) / factor)
     return found
 
 
@@ -97,6 +106,52 @@ def read_markers(image: np.ndarray) -> dict[str, Any]:
         markers.append({"id": marker_id, "position": position, "role": role,
                         "corners": [[float(x), float(y)] for x, y in found[marker_id]]})
     return {"markers": markers, "mirrored": mirrored}
+
+
+def add_larger_picture(markers: list[dict[str, Any]], size: tuple[int, int], larger: list[dict[str, Any]],
+                       larger_size: tuple[int, int]) -> tuple[list[dict[str, Any]], str]:
+    """Add what was read in a larger picture of the same view to what was read in the picture itself.
+
+    A camera's still can be several times the size of its live picture, and
+    markers too small to read in one are read in the other. The answer is in
+    the smaller picture's pixels, since that is the picture a camera's
+    position is used with. Sizes are ``(width, height)``.
+
+    The larger picture is believed only if it shows the same view: the same
+    shape, and the markers read in both in the same place in both. A camera
+    that crops its still, or that moved between the two, fails that, and the
+    larger picture is then left out. So is one with no marker in common, since
+    nothing then says the views agree. Returns the markers and a sentence
+    about what was done.
+    """
+    width, height = size
+    larger_width, larger_height = larger_size
+    scale = width / larger_width
+    if not larger or scale >= 1.0:
+        return markers, ""
+    if abs(height / larger_height - scale) > 0.01 * scale:
+        return markers, "The camera's larger picture is a different shape from its live picture, so it was not used."
+
+    def brought_down(marker: dict[str, Any]) -> dict[str, Any]:
+        # Pixel centres again: x in the larger picture is at (x + 0.5) * scale - 0.5 in the smaller.
+        return {**marker, "corners": [[(x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5] for x, y in marker["corners"]]}
+
+    seen = {marker["id"]: marker for marker in markers}
+    scaled = {marker["id"]: brought_down(marker) for marker in larger}
+    shared = sorted(set(seen) & set(scaled))
+    if not shared:
+        return markers, ("No marker was read in both the camera's live picture and its larger picture, so nothing "
+                         "says they show the same view, and the larger one was not used.")
+    apart = [math.dist(a, b) for marker_id in shared
+             for a, b in zip(seen[marker_id]["corners"], scaled[marker_id]["corners"], strict=True)]
+    if float(np.median(apart)) > SAME_VIEW_PX:
+        return markers, ("The camera's larger picture does not show the same view as its live picture, so it was "
+                         "not used. Something may have moved between the two.")
+    merged = {**seen, **scaled}                 # the larger picture's reading is the finer one
+    gained = len(merged) - len(seen)
+    note = (f"A larger picture ({larger_width} × {larger_height}) was read as well and gave "
+            f"{gained} more marker{'s' if gained != 1 else ''}.")
+    return [merged[marker_id] for marker_id in sorted(merged)], note
 
 
 def _is_flat(marker: dict[str, Any]) -> bool:

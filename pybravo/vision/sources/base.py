@@ -111,6 +111,10 @@ class CameraSource:
         self._retry_s = _FIRST_RETRY_S
         return frame
 
+    # The frame size to ask ``still`` for to get the camera's largest picture of
+    # the same view as its live one, for a camera that has one. None otherwise.
+    largest_still: str | None = None
+
     def still(self, **options) -> Frame:
         """One picture on request. By default, the newest buffered frame."""
         frame = self.ring.latest()

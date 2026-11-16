@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -102,17 +104,48 @@ def _preview_payload(force: bool = False) -> dict[str, bytes | float | None]:
     return _preview_cache
 
 
-def _mjpeg_stream(which: str):
+def _preview_key(which: str) -> str:
+    return "depth_jpeg" if which == "depth" else "rgb_jpeg"
+
+
+async def _mjpeg_stream(which: str):
+    """Preview pictures as a multipart stream, for as long as there is a picture to send.
+
+    Each picture is made on a worker thread and the wait between pictures is
+    an ordinary await, so a reader that leaves, or the service stopping, ends
+    the stream there and then. When there is no picture of the kind asked
+    for, the stream ends. It must: a stream that sends nothing and never ends
+    cannot be stopped from outside, and the thread making it would keep the
+    whole service from exiting.
+    """
+    key = _preview_key(which)
     while True:
-        payload = _preview_payload(force=True)
-        jpeg_bytes = payload.get("depth_jpeg" if which == "depth" else "rgb_jpeg")
-        if jpeg_bytes is not None:
-            yield (
-                f"--{_STREAM_BOUNDARY}\r\n"
-                "Content-Type: image/jpeg\r\n"
-                f"Content-Length: {len(jpeg_bytes)}\r\n\r\n"
-            ).encode("ascii") + jpeg_bytes + b"\r\n"
-        time.sleep(0.08)
+        try:
+            payload = await asyncio.to_thread(_preview_payload, True)
+        except Exception as exc:
+            logger.warning("Preview stream ended: %s", exc)
+            return
+        jpeg_bytes = payload.get(key)
+        if jpeg_bytes is None:
+            return
+        yield (
+            f"--{_STREAM_BOUNDARY}\r\n"
+            "Content-Type: image/jpeg\r\n"
+            f"Content-Length: {len(jpeg_bytes)}\r\n\r\n"
+        ).encode("ascii") + jpeg_bytes + b"\r\n"
+        await asyncio.sleep(0.08)
+
+
+async def _stream_response(which: str) -> Response:
+    """A preview stream, or a plain refusal when there is nothing of that kind to stream."""
+    try:
+        payload = await asyncio.to_thread(_preview_payload)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "message": f"Preview unavailable: {exc}"}, status_code=503)
+    if payload.get(_preview_key(which)) is None:
+        return JSONResponse({"ok": False, "message": f"No {which} picture is available"}, status_code=503)
+    return StreamingResponse(_mjpeg_stream(which),
+                             media_type=f"multipart/x-mixed-replace; boundary={_STREAM_BOUNDARY}")
 
 
 def _get_camera() -> FemtoBoltCamera | StaticImageSource:
@@ -676,19 +709,14 @@ async def preview_depth() -> Response:
 
 
 @app.get("/stream")
-async def stream_preview() -> StreamingResponse:
-    return StreamingResponse(
-        _mjpeg_stream("rgb"),
-        media_type=f"multipart/x-mixed-replace; boundary={_STREAM_BOUNDARY}",
-    )
+async def stream_preview() -> Response:
+    return await _stream_response("rgb")
 
 
 @app.get("/stream/depth")
-async def stream_preview_depth() -> StreamingResponse:
-    return StreamingResponse(
-        _mjpeg_stream("depth"),
-        media_type=f"multipart/x-mixed-replace; boundary={_STREAM_BOUNDARY}",
-    )
+async def stream_preview_depth() -> Response:
+    """The depth preview as a stream. 503 when there is no depth picture, as with no depth camera."""
+    return await _stream_response("depth")
 
 
 @app.get("/detect")
@@ -758,6 +786,36 @@ def _request_camera_access() -> None:
             )
 
 
+def _exit_within(grace_s: float = 3.0) -> None:
+    """Make sure the process is gone ``grace_s`` seconds from now, whatever is still running in it.
+
+    Called once the service has stopped: the server no longer listens and
+    the cameras are released. What is left is the interpreter's own exit,
+    which waits, for ever if need be, for every thread that is not a daemon:
+    one in the middle of a slow request to a camera, say. A service asked to
+    stop must stop, or the next one started has to fight it for the cameras.
+
+    The ordinary exit is left to run. Only if it has not finished in time is
+    the process ended from here, with a line in the log naming what it was
+    waiting for. The timer is a daemon thread, so an exit that does finish
+    takes it along.
+
+    This ends the whole process, so it is called only where the service is
+    the whole process (the bottom of this file), never from ``main``, which
+    a test or another program may call from inside its own process.
+    """
+    def expire() -> None:
+        time.sleep(grace_s)
+        waiting = [thread.name for thread in threading.enumerate()
+                   if thread is not threading.main_thread() and not thread.daemon and thread.is_alive()]
+        logger.warning("Still running %.0f s after stopping; exiting anyway. Waiting for: %s",
+                       grace_s, ", ".join(waiting) or "nothing that can be named")
+        logging.shutdown()
+        os._exit(0)
+
+    threading.Thread(target=expire, name="exit-timer", daemon=True).start()
+
+
 def main(host: str | None = None, port: int | None = None) -> None:
     import uvicorn
 
@@ -772,8 +830,12 @@ def main(host: str | None = None, port: int | None = None) -> None:
         # to stop while a page is watching waits for ever, still holding the
         # cameras, and a new service then has to fight it for them.
         options["timeout_graceful_shutdown"] = 3
-    uvicorn.run(app, host=host or default_host, port=port or default_port, **options)
+    try:
+        uvicorn.run(app, host=host or default_host, port=port or default_port, **options)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":  # pragma: no cover
     main()
+    _exit_within()
