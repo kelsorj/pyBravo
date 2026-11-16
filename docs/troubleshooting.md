@@ -689,6 +689,33 @@ cards (see [hardware-setup.md](hardware-setup.md#deck-position-cards)).
   their pads that a plate seats against, and that the deck locations are
   taught.
 
+## Find Tips does not find the tips
+
+**Find Tips** on the Vision Calibration page looks for a row of tips in a
+camera's picture and straightens the camera's view of them. It moves nothing.
+When it gives up it says why, and it gives up rather than guess.
+
+- **No row of tips was found.** The whole row has to be in the picture, with
+  room for one more tip either side of it, and it has to span about a third
+  of the picture's width or more. Move the head or the camera.
+- **Only some of the tips could be made out**, or **there are more tips than
+  that in the row**. The number of tips asked for has to be the number in the
+  row facing the camera: 16 for a 384 head from the side, 8 for a 96 head.
+- **The tip ends are not on one line.** The tips are not all the same, or
+  some are not pushed fully on. Eject them and pick up again.
+- **The result says level was worked out from the tips' taper.** The tips
+  were found but their ends could not be seen against what is behind them.
+  Stand a plain matt card behind the tips, black for clear tips, and press
+  **Find Tips** again.
+- **A tip is named as ending higher or lower than its neighbours.** That tip
+  has a hanging drop or is not fully on. The picture is straightened by the
+  others and shows it as it is.
+- **The straightened picture drifts off the green line later.** The camera
+  or the head has moved since the tips were found. Find them again.
+- **The tips in the straightened picture are cut off, or end well away from
+  the green line.** The view chosen is for another kind of tip. Choose the
+  kind that is on the head, and find the tips if that kind has no view yet.
+
 ## The vision service is slow to stop
 
 It stops on one interrupt (Ctrl-C, or the signal a launcher sends). With a

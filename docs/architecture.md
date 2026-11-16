@@ -137,7 +137,12 @@ layer testable with a mock transport and no hardware.
   position cards instead of from clicks: `vision/deck_cards.py` is the one
   description of a card, `scripts/make_deck_cards.py` prints from it, and
   `vision/card_reader.py` reads the cards in a picture and fits the camera,
-  leaving out any card that does not line up. `web/vision_scene.py` restates the collision
+  leaving out any card that does not line up. `vision/tip_view.py` straightens
+  a camera's view of a row of tips from what is known to be true of them
+  (parallel, evenly spaced, ending on one line), needing no solved camera
+  and nothing about the tip's shape; the result is kept per camera and kind
+  of tip by `vision/tip_view_store.py`.
+  `web/vision_scene.py` restates the collision
   scene's pads and labware as boxes for drawing over a picture; a test holds
   it to the collision scene's numbers.
   Live video reaches browsers through `web/video_server.py`: a WebSocket server

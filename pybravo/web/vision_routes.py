@@ -203,6 +203,50 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
     async def delete_camera_calibration(camera_id: str) -> dict:
         return await _json(f"/cameras/{camera_id}/calibration", method="DELETE")
 
+    def _for_tips(tip_id: str | None, **more: str) -> str:
+        """The query that says which kind of tip is meant, with anything else to send."""
+        query = {**({"tip_id": tip_id} if tip_id else {}), **more}
+        return f"?{urlencode(query)}" if query else ""
+
+    @router.get("/api/vision/cameras/{camera_id}/tip-view", summary="A camera's saved view of one kind of tip", **meta)
+    async def camera_tip_view(camera_id: str, tip_id: str | None = None) -> dict:
+        """``tip_view`` is null until tips of this kind have been found in this camera's picture.
+
+        ``tip_id`` is a tip's id from the tip list (``/api/tips``); left out, it is the view kept for tips
+        whose kind was not said. ``saved_for`` lists the kinds of tip this camera has a view for.
+        """
+        return await _json(f"/cameras/{camera_id}/tip-view{_for_tips(tip_id)}")
+
+    @router.post("/api/vision/cameras/{camera_id}/tip-view",
+                 summary="Find the tips in a camera's picture and straighten its view of them", **meta)
+    async def find_camera_tip_view(camera_id: str, request: dict[str, Any]) -> dict:
+        """Body: ``count`` (tips in the row facing the camera) and ``pitch_mm`` (distance between neighbours).
+
+        Optional: ``tip_id`` (the kind of tip on the head, from the tip list; the view is kept for that
+        kind), ``larger_picture`` (default true: a camera that can take a larger still is asked for one,
+        which pauses a network camera's stream for about a second) and ``save`` (default true).
+        Nothing about the tip's shape or size is needed.
+
+        Finds the row of tips and works out the transform that makes them upright, evenly spaced and
+        level, with their ends on one row. Nothing moves. The whole row must be in the picture; a plain
+        dark or pale card behind the tips makes the result exact, and ``messages`` says when it is not.
+        ``found`` is false with ``problem`` when no such row can be made out, and what was saved before
+        is kept.
+        """
+        return await _json(f"/cameras/{camera_id}/tip-view", method="POST", payload=request, timeout=60.0)
+
+    @router.delete("/api/vision/cameras/{camera_id}/tip-view", summary="Forget a camera's view of one kind of tip",
+                   **meta)
+    async def delete_camera_tip_view(camera_id: str, tip_id: str | None = None) -> dict:
+        return await _json(f"/cameras/{camera_id}/tip-view{_for_tips(tip_id)}", method="DELETE")
+
+    @router.get("/api/vision/cameras/{camera_id}/tip-view/frame",
+                summary="A camera's newest picture with the tips straightened", **meta)
+    async def camera_tip_view_frame(camera_id: str, lines: bool = False, tip_id: str | None = None) -> Response:
+        """A JPEG in which every tip is upright and the tip ends are on one row; ``lines`` marks them."""
+        query = _for_tips(tip_id, lines="true" if lines else "false")
+        return await _image(f"/cameras/{camera_id}/tip-view/frame{query}", timeout=10.0)
+
     @router.get("/api/vision/cameras/{camera_id}/baseline", summary="Whether a camera has an empty-deck picture",
                 **meta)
     async def camera_baseline(camera_id: str) -> dict:

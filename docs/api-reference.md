@@ -860,6 +860,10 @@ running or the camera has no frame.
 | PUT `/api/vision/cameras/{id}/calibration` | Fit the camera to known points and keep the result. `400` if the fit is too poor to be a calibration |
 | DELETE `/api/vision/cameras/{id}/calibration` | Forget the camera's position |
 | GET `/api/vision/scene` | What the software believes is on the deck, for drawing over a picture |
+| GET `/api/vision/cameras/{id}/tip-view` | `{"tip_id", "tip_view": {...}, "saved_for": [...]}`: the saved view that straightens this camera's picture of one kind of tip, or null, and the kinds of tip it has a view for. `tip_id` in the query is a tip's id from `/api/tips`; left out, it means tips whose kind was not said |
+| POST `/api/vision/cameras/{id}/tip-view` | Find the row of tips in the camera's picture and keep the view that straightens it. Body: `count`, `pitch_mm`, and optionally `tip_id` (the kind of tip on the head; the view is kept for that kind), `larger_picture` and `save` (both default true). Nothing about the tip's shape or size is needed. Nothing moves. `found` is false with `problem` when no such row can be made out, and what was saved before is kept |
+| DELETE `/api/vision/cameras/{id}/tip-view` | Forget the camera's view of one kind of tip (`tip_id` in the query). Its views of other kinds are kept |
+| GET `/api/vision/cameras/{id}/tip-view/frame` | The camera's newest picture as a JPEG with the tips upright, evenly spaced and their ends on one row, by its view of one kind of tip (`tip_id`). `lines=true` marks that row and each tip's column. `404` if no view is saved for that kind, `409` if the camera's picture has changed shape since |
 
 | GET `/api/vision/cameras/{id}/baseline` | Whether the camera has an empty-deck picture (`exists`) and whether it is older than the camera's solved position (`stale`) |
 | POST `/api/vision/cameras/{id}/baseline` | Keep the camera's current picture as the empty deck. `503` if the camera has no recent picture |

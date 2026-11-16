@@ -131,7 +131,7 @@ def test_the_calibration_page_has_the_marking_tools_and_loads_the_overlay():
 def test_the_calibration_page_scripts_are_valid_javascript(tmp_path):
     page = PAGE.read_text(encoding="utf-8")
     scripts = re.findall(r'<script(?: type="module")?>([\s\S]*?)</script>', page)
-    assert len(scripts) == 2
+    assert len(scripts) == 3                       # the page's own, the camera position card's, the tip view card's
     for index, script in enumerate(scripts):
         target = tmp_path / f"script-{index}.mjs"
         target.write_text(script, encoding="utf-8")

@@ -767,6 +767,62 @@ Things to know:
 - A camera with a flip setting on sends a mirror image. The cards are still
   read, and the result says so.
 
+### Straightening a camera's view of the tips
+
+A camera that watches the tips from the side is rarely square to them. In its
+picture the tips fan out, their ends lie on a slope, and the lens bends the
+line of the ends a little as well. pyBravo takes all of that out, because it
+knows what is true of the tips: they are parallel, evenly spaced, and end on
+one straight line.
+
+1. Put tips on and bring the head to where the camera sees the whole row of
+   tips facing it, with a little room either side of the row.
+2. Stand a plain card behind the tips: matt black for clear tips, a pale one
+   for dark tips.
+3. On the **Vision Calibration** page, under **Tip View**, choose the camera,
+   the kind of tip on the head and the row of tips, and press **Find Tips**.
+   A 384 head seen from the side shows 16 tips 4.5 mm apart; a 96 head shows
+   8 tips 9 mm apart.
+
+The page then shows the straightened picture, live. Every tip is an upright
+strip, the strips are evenly spaced, and the tip ends are on one row, marked
+in green. A row of pixels is one height above the tip ends in every tip, and
+the scale is the same along the tips as across them. The picture runs from
+just below the tip ends up to where the tips go into the head, so the blank
+part of the camera's picture above them is left out.
+
+Things to know:
+
+- Finding the tips moves nothing. It reads a picture.
+- Each kind of tip has a view of its own. A longer tip ends somewhere else in
+  the picture, and the head is held somewhere else to show it. Do this once
+  for each kind of tip the camera will look at; the list shows which kinds
+  already have a view. The kinds offered are the tips in the tip list.
+- Nothing is asked about a tip's shape or size, only how many tips there are
+  and how far apart. Any tip that narrows towards its end is found: slim
+  10 µL tips, and larger ones that are a narrow nozzle below a wide body.
+- The view is for where the camera is and where the head was. Find the tips
+  again if the camera is moved, or to look at the tips with the head
+  somewhere else.
+- The whole row has to be in the picture and the number of tips has to be
+  right. With a tip missing, or one to spare, the tips are not found rather
+  than found wrongly, and what was saved before is kept.
+- The card is what lets each tip's end be seen. Without it the tips are
+  usually still found, but level is worked out from their taper instead and
+  may be a degree out. The result says which was done.
+- A tip that ends higher or lower than its neighbours is left where it is and
+  named in the result: a hanging drop, or a tip not pushed fully on. Tips
+  that end well away from one line altogether are refused.
+- A network camera is asked for one full-size picture, as for the deck cards,
+  and the tips are found there for a finer result. Its stream pauses for
+  about a second.
+- The scale along the tips depends on the camera's angle of view. A camera
+  whose position has been solved supplies its own. Otherwise 80 degrees is
+  assumed, the scale is good to a few percent, and the result says so. Level
+  and upright do not depend on it.
+- The view is kept in `config/tip_views.local.yaml`, which is not tracked in
+  git.
+
 ### Barcode reader
 
 A **Microscan MS-3** fixed-mount scanner can be attached over a serial port and

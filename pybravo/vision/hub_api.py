@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
-from pybravo.vision import baselines, camera_calibration, card_reader, checks, deck_cards
+from pybravo.vision import baselines, camera_calibration, card_reader, checks, deck_cards, tip_view, tip_view_store
 from pybravo.vision.config import (
     camera_config_from_dict,
     load_camera_configs,
@@ -352,6 +352,174 @@ async def camera_calibration_delete(camera_id: str) -> dict[str, Any]:
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not change the calibration file: {exc}") from exc
     return {"camera": camera_id, "calibrated": False, "removed": removed}
+
+
+# -- the tips, straightened ----------------------------------------------------
+
+# A view found in one of a camera's pictures is used on another only if the tip ends are within this
+# of where it says, in millimetres.
+TIP_VIEW_AGREES_MM = 0.2
+
+
+def _tips_described(request: dict[str, Any]) -> tuple[int, float]:
+    """How many tips are in the row and how far apart, from a request."""
+    try:
+        count, pitch_mm = int(request.get("count") or 0), float(request.get("pitch_mm") or 0.0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="The number of tips and their spacing must be numbers") from None
+    if not 3 <= count <= 48:
+        raise HTTPException(status_code=400, detail="The number of tips in the row must be between 3 and 48")
+    if not 1.0 <= pitch_mm <= 40.0:
+        raise HTTPException(status_code=400, detail="The spacing of the tips must be between 1 and 40 mm")
+    return count, pitch_mm
+
+
+def _focal_for(camera_id: str, width: int) -> float | None:
+    """The camera's focal length in pixels of a picture this wide, when its position has been solved."""
+    model = (camera_calibration.load(camera_id) or {}).get("model") or {}
+    try:
+        return float(model["focal_px"]) * width / float(model["width"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _kind_of_tip(tip_id: Any) -> str:
+    try:
+        return tip_view_store.tip_name(tip_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _saved_tip_view(camera_id: str, kind: str) -> dict[str, Any]:
+    """What is saved for a camera: its view of one kind of tip, and the kinds it has a view for."""
+    return {"camera": camera_id, "tip_id": kind, "tip_view": await asyncio.to_thread(tip_view_store.load, camera_id, kind),
+            "saved_for": await asyncio.to_thread(tip_view_store.saved_for, camera_id)}
+
+
+@router.get("/cameras/{camera_id}/tip-view")
+async def camera_tip_view_get(camera_id: str, tip_id: str | None = None) -> dict[str, Any]:
+    """The camera's saved view of one kind of tip, or null, and the kinds of tip it has a view for.
+
+    A camera has a view for each kind of tip it has been shown: a longer tip
+    ends somewhere else in the picture. ``tip_id`` is the tip's id in the tip
+    list; left out, it is the view kept for tips whose kind was not said.
+    """
+    _known_camera(camera_id)
+    return await _saved_tip_view(camera_id, _kind_of_tip(tip_id))
+
+
+@router.post("/cameras/{camera_id}/tip-view")
+async def camera_tip_view_find(camera_id: str, request: dict[str, Any]) -> dict[str, Any]:
+    """Find the row of tips in the camera's picture and keep the transform that straightens it.
+
+    ``count`` is the number of tips in the row facing the camera and
+    ``pitch_mm`` the distance between neighbours. The whole row has to be in
+    the picture; a plain dark or pale card behind the tips makes the result
+    exact. A camera that can take a larger still of the same view is asked
+    for one and the tips are found there, for a finer picture
+    (``larger_picture: false`` skips this; it pauses a network camera's
+    stream for about a second). ``save: false`` finds without keeping.
+    ``tip_id`` says which kind of tip is on the head, and the view is kept
+    for that kind. Nothing about the tip's shape or size is needed: any tip
+    that narrows towards its end is found.
+
+    Nothing moves. ``found`` is false, with ``problem`` saying why, when no
+    such row of tips can be made out; whatever was saved before is then left
+    as it was.
+    """
+    count, pitch_mm = _tips_described(request)
+    kind = _kind_of_tip(request.get("tip_id"))
+    source = _source(camera_id)
+    frame = _fresh_frame(camera_id, 5000)
+    live = await asyncio.to_thread(checks.decode, frame.jpeg)
+    if live is None:
+        raise HTTPException(status_code=503, detail=f"Camera {camera_id} sent a picture that could not be read")
+    messages: list[str] = []
+    pictures: list[tuple[str, Any]] = []
+    if request.get("larger_picture", True) and source.largest_still:
+        try:
+            still = await asyncio.to_thread(partial(source.still, framesize=source.largest_still))
+            larger = await asyncio.to_thread(checks.decode, still.jpeg)
+            if larger is not None and larger.shape[1] > live.shape[1]:
+                pictures.append(("the camera's larger still", larger))
+        except CameraError as exc:
+            messages.append(f"A larger picture could not be taken, so the tips were looked for in the live picture: {exc}")
+    pictures.append(("the live picture", live))
+
+    view, found_in, problem = None, "", ""
+    for name, picture in pictures:
+        try:
+            candidate = await asyncio.to_thread(tip_view.tip_view, picture, count, pitch_mm,
+                                                _focal_for(camera_id, picture.shape[1]))
+            if picture is not live:
+                # It is the live picture that will be straightened. The still has to be the same view of it.
+                off = await asyncio.to_thread(tip_view.ends_off_row, live, candidate)
+                if off is None or off > TIP_VIEW_AGREES_MM:
+                    messages.append("The camera's larger still does not line up with its live picture, so the tips "
+                                    "were found in the live picture.")
+                    continue
+        except tip_view.TipViewError as exc:
+            problem = problem or str(exc)
+            continue
+        view, found_in = candidate, name
+        break
+    if view is None:
+        return {**await _saved_tip_view(camera_id, kind), "found": False, "saved": False, "problem": problem,
+                "messages": messages}
+    record = {"view": view.to_dict(), "tip_id": kind, "count": count, "pitch_mm": pitch_mm, "found_in": found_in}
+    kept = request.get("save", True) is not False
+    if kept:
+        try:
+            record = await asyncio.to_thread(tip_view_store.save, camera_id, view, pitch_mm, found_in, kind)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not save the tip view: {exc}") from exc
+    return {**await _saved_tip_view(camera_id, kind), "tip_view": record, "found": True, "saved": kept, "problem": "",
+            "messages": messages + list(view.notes)}
+
+
+@router.delete("/cameras/{camera_id}/tip-view")
+async def camera_tip_view_delete(camera_id: str, tip_id: str | None = None) -> dict[str, Any]:
+    """Forget the camera's view of one kind of tip. Its views of other kinds are kept."""
+    _known_camera(camera_id)
+    kind = _kind_of_tip(tip_id)
+    try:
+        removed = await asyncio.to_thread(tip_view_store.delete, camera_id, kind)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not change the tip view file: {exc}") from exc
+    return {**await _saved_tip_view(camera_id, kind), "removed": removed}
+
+
+def _straight_jpeg(jpeg: bytes, view: tip_view.TipView, lines: bool) -> bytes | None:
+    image = checks.decode(jpeg)
+    if image is None:
+        return None
+    straight = tip_view.straighten(image, view)
+    return tip_view.as_jpeg(tip_view.marked(straight, view) if lines else straight)
+
+
+@router.get("/cameras/{camera_id}/tip-view/frame")
+async def camera_tip_view_frame(camera_id: str, lines: bool = False, tip_id: str | None = None) -> Response:
+    """The camera's newest picture, straightened by its saved view of one kind of tip.
+
+    Every tip is an upright strip and a row of pixels is one height above
+    the tip ends in all of them. ``lines`` marks the row the ends are on and
+    each tip's column. The scale and the end row are in the saved view.
+    """
+    _known_camera(camera_id)
+    kind = _kind_of_tip(tip_id)
+    view = tip_view_store.view_of(await asyncio.to_thread(tip_view_store.load, camera_id, kind))
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"Camera {camera_id} has no tip view for these tips; find the tips first")
+    frame = _fresh_frame(camera_id, 5000)
+    try:
+        jpeg = await asyncio.to_thread(_straight_jpeg, frame.jpeg, view, lines)
+    except tip_view.TipViewError as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}. Find the tips again.") from exc
+    if jpeg is None:
+        raise HTTPException(status_code=503, detail=f"Camera {camera_id} sent a picture that could not be read")
+    return Response(content=jpeg, media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store", "X-Frame-Seq": str(frame.seq),
+                             "X-Captured-At": f"{frame.captured_at:.6f}", "X-Received-At": f"{frame.received_at:.6f}"})
 
 
 # -- reference pictures and checks ---------------------------------------------

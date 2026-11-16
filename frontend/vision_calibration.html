@@ -492,6 +492,38 @@
           <div id="deck-check-result" class="mono" style="margin-top:8px; white-space:pre-wrap;"></div>
         </div>
 
+        <div class="card" id="tip-view-card">
+          <h2>Tip View</h2>
+          <p>
+            A camera that looks at the tips from the side sees them fanned out and on a slope. Find the tips once
+            and pyBravo keeps a straightened view of them: every tip upright, evenly spaced, and the ends on one
+            row. Put the head where the camera sees the whole row of tips, stand a plain dark or pale card behind
+            them, and press <strong>Find Tips</strong>. Nothing moves. Do it again if the camera is moved, or if
+            the tips are to be looked at with the head somewhere else. Each kind of tip has a view of its own,
+            because a longer tip ends somewhere else in the picture: choose the tips that are on the head.
+          </p>
+          <div class="actions" style="align-items:center; flex-wrap:wrap;">
+            <select id="tip-view-camera" aria-label="Camera"></select>
+            <select id="tip-view-tips" aria-label="Kind of tip" title="The kind of tip on the head. Each kind has a view of its own."></select>
+            <select id="tip-view-row" aria-label="Row of tips" title="The row of tips facing the camera."></select>
+            <label class="preview-label" for="tip-view-count">Tips</label>
+            <input id="tip-view-count" type="number" min="3" max="48" step="1" value="16" style="width:60px;">
+            <label class="preview-label" for="tip-view-pitch">Spacing, mm</label>
+            <input id="tip-view-pitch" type="number" min="1" max="40" step="0.1" value="4.5" style="width:70px;">
+            <button id="btn-tip-view-find" title="Finds the row of tips in the camera's picture and saves the view that straightens it. A network camera's stream pauses for about a second.">Find Tips</button>
+            <button id="btn-tip-view-forget" class="secondary">Forget</button>
+          </div>
+          <label style="display:flex; gap:8px; align-items:center; font-size:13px; margin:6px 0;">
+            <input type="checkbox" id="tip-view-lines" checked>
+            Mark the row the tips end on and each tip's column
+          </label>
+          <div id="tip-view-status" class="preview-label"></div>
+          <div id="tip-view-stage" style="background:#000; border-radius:8px; overflow:hidden; line-height:0; margin-top:10px;" hidden>
+            <img id="tip-view-image" alt="The camera's picture of the tips, straightened" style="display:block; width:100%; height:auto;">
+          </div>
+          <div id="tip-view-result" class="mono" style="margin-top:8px; white-space:pre-wrap;"></div>
+        </div>
+
         <div class="card">
           <h2>Live Preview</h2>
           <p>Use this to confirm the depth camera sees the deck. RGB and colorized depth are shown side by side. With no depth camera attached this shows the saved reference picture, not a live one.</p>
@@ -1352,6 +1384,184 @@
     el('btn-baseline-forget').addEventListener('click', forgetBaseline);
     el('btn-deck-check').addEventListener('click', checkDeckNow);
     loadCameras();
+  </script>
+  <script type="module">
+    // ---- Tip view: find the tips in a camera's picture, keep the view that straightens it, show it live ----
+    import { TIP_ROWS, describeFind, describeSaved, firstChoice, framePath, rowFor, tipChoices, tipRequest, viewPath } from '/static/src/tip-view.js?v=1';
+
+    const el = (id) => document.getElementById(id);
+    const tips = { saved: null, tick: 0, showing: false, inView: false, pictureUrl: null, list: [] };
+
+    async function getJson(path, options) {
+      const response = await fetch(path, { cache: 'no-store', ...options });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      return data;
+    }
+
+    const say = (text) => { el('tip-view-status').textContent = text; };
+    const camera = () => el('tip-view-camera').value;
+    const kind = () => el('tip-view-tips').value;
+
+    // The kinds of tip, each saying whether this camera has a view for it; the one chosen stays chosen.
+    function fillKinds(savedFor, choose) {
+      const chosen = choose === undefined ? kind() : choose;
+      const choices = tipChoices(tips.list, savedFor);
+      el('tip-view-tips').replaceChildren(...choices.map((choice) => new Option(choice.label, choice.id)));
+      el('tip-view-tips').value = choices.some((choice) => choice.id === chosen) ? chosen : '';
+    }
+
+    function fillRows() {
+      const options = TIP_ROWS.map((row) => new Option(row.label, row.id));
+      options.push(new Option('Another row of tips', ''));
+      el('tip-view-row').replaceChildren(...options);
+      matchRow();
+    }
+
+    // Keep the list and the two numbers saying the same thing, whichever was changed.
+    function matchRow() {
+      const row = rowFor(el('tip-view-count').value, el('tip-view-pitch').value);
+      el('tip-view-row').value = row ? row.id : '';
+    }
+
+    function rowChosen() {
+      const row = TIP_ROWS.find((candidate) => candidate.id === el('tip-view-row').value);
+      if (!row) return;
+      el('tip-view-count').value = row.count;
+      el('tip-view-pitch').value = row.pitch_mm;
+    }
+
+    function shown(record) {
+      tips.saved = record && record.view ? record : null;
+      el('tip-view-stage').hidden = !tips.saved;
+      el('btn-tip-view-forget').disabled = !tips.saved;
+      say(describeSaved(tips.saved));
+      if (tips.saved) {
+        el('tip-view-count').value = tips.saved.count;
+        el('tip-view-pitch').value = tips.saved.pitch_mm;
+        matchRow();
+      }
+    }
+
+    async function loadSaved() {
+      el('tip-view-result').textContent = '';
+      if (!camera()) { shown(null); say('No camera is running.'); return; }
+      try {
+        const answer = await getJson(viewPath(camera(), kind()));
+        fillKinds(answer.saved_for);
+        shown(answer.tip_view);
+      } catch (error) {
+        shown(null);
+        say(`Not available: ${error.message}`);
+      }
+    }
+
+    // A camera just chosen shows the kind of tip it was last given a view for.
+    async function cameraChosen() {
+      try {
+        fillKinds([], firstChoice((await getJson(viewPath(camera(), ''))).saved_for));
+      } catch (error) {
+        fillKinds([], '');
+      }
+      await loadSaved();
+    }
+
+    async function findTips() {
+      let request;
+      try {
+        request = tipRequest(el('tip-view-count').value, el('tip-view-pitch').value);
+      } catch (error) {
+        say(error.message);
+        return;
+      }
+      el('btn-tip-view-find').disabled = true;
+      say('Looking for the tips...');
+      try {
+        if (kind()) request.tip_id = kind();
+        const result = await getJson(viewPath(camera(), ''), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                               body: JSON.stringify(request) });
+        const told = describeFind(result);
+        fillKinds(result.saved_for);
+        shown(result.tip_view);
+        el('tip-view-result').textContent = [told.headline, ...told.lines].join('\n');
+      } catch (error) {
+        say(`Not done: ${error.message}`);
+      } finally {
+        el('btn-tip-view-find').disabled = false;
+      }
+    }
+
+    async function forget() {
+      try {
+        const answer = await getJson(viewPath(camera(), kind()), { method: 'DELETE' });
+        el('tip-view-result').textContent = '';
+        fillKinds(answer.saved_for);
+        shown(null);
+      } catch (error) {
+        say(`Not changed: ${error.message}`);
+      }
+    }
+
+    // The straightened picture, fetched again as soon as the last one has been shown, while the card is in view.
+    async function keepShowing() {
+      if (tips.showing) return;
+      tips.showing = true;
+      while (tips.showing) {
+        const wanted = tips.saved && tips.inView && document.visibilityState === 'visible';
+        if (wanted) {
+          try {
+            const response = await fetch(framePath(camera(), kind(), el('tip-view-lines').checked, tips.tick++), { cache: 'no-store' });
+            if (response.ok) {
+              const url = URL.createObjectURL(await response.blob());
+              el('tip-view-image').src = url;
+              if (tips.pictureUrl) URL.revokeObjectURL(tips.pictureUrl);
+              tips.pictureUrl = url;
+            } else if (response.status === 404) {
+              shown(null);
+            } else {
+              const data = await response.json().catch(() => ({}));
+              say(data.detail || `No picture: HTTP ${response.status}`);
+            }
+          } catch (error) {
+            say(`No picture: ${error.message}`);
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, wanted ? 300 : 1000));
+      }
+    }
+
+    async function start() {
+      fillRows();
+      try {
+        const cameras = (await getJson('/api/vision/cameras')).cameras || [];
+        el('tip-view-camera').replaceChildren(...cameras.filter((item) => item.enabled !== false)
+          .map((item) => new Option(item.name || item.id, item.id)));
+        // A camera that watches the head from the side is the one this is for.
+        const side = cameras.find((item) => (item.roles || []).includes('head_side') && item.enabled !== false);
+        if (side) el('tip-view-camera').value = side.id;
+      } catch (error) {
+        say(`Not available: ${error.message}`);
+        return;
+      }
+      try {
+        tips.list = (await getJson('/api/tips')).tips || [];
+      } catch (error) {
+        tips.list = [];                                  // the kinds of tip are a convenience; a view can be kept without one
+      }
+      await cameraChosen();
+      new IntersectionObserver((entries) => { tips.inView = entries.some((entry) => entry.isIntersecting); })
+        .observe(el('tip-view-card'));
+      keepShowing();
+    }
+
+    el('tip-view-camera').addEventListener('change', cameraChosen);
+    el('tip-view-tips').addEventListener('change', loadSaved);
+    el('tip-view-row').addEventListener('change', rowChosen);
+    el('tip-view-count').addEventListener('input', matchRow);
+    el('tip-view-pitch').addEventListener('input', matchRow);
+    el('btn-tip-view-find').addEventListener('click', findTips);
+    el('btn-tip-view-forget').addEventListener('click', forget);
+    start();
   </script>
 </body>
 </html>
