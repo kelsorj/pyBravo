@@ -313,14 +313,9 @@ def test_the_result_is_plain_data_and_can_be_drawn():
     assert not np.array_equal(sheet[after_panel], unmarked[after_panel])
 
 
-def test_through_a_camera_the_view_found_on_the_empty_tips_reads_the_liquid():
-    """The whole chain: a camera's picture, straightened by the view found on it, then read."""
-    model = straightening.camera(width=1600, focal=940.0)        # the size of a camera's larger still
-    row = straightening.ROW
-    empty = straightening.picture(model)
-    view = tip_view.tip_view(empty, straightening.COUNT, straightening.PITCH_MM, focal_px=model.focal_px)
-    after = straightening.picture(model, seed=4).astype(np.float32)
-    level = 7.0
+def with_liquid(model, picture, level, row=straightening.ROW):
+    """A camera's picture of the tips with so many millimetres of liquid drawn into every one of them."""
+    after = picture.astype(np.float32)
     for index in range(row["count"]):
         outline = [(0.0, row["end_mm"]), (level, row["end_mm"] + (row["top_mm"] - row["end_mm"]) * level / row["length_mm"])]
         left = model.project(np.array([tips.tip_point(row, index, at, -0.3 * wide) for at, wide in outline]))
@@ -336,7 +331,21 @@ def test_through_a_camera_the_view_found_on_the_empty_tips_reads_the_liquid():
                  cv2.LINE_AA, 3)
         after += (-14.0 * cv2.GaussianBlur(bore, (0, 0), 0.7) + 22.0 * cv2.GaussianBlur(streak, (0, 0), 0.7)
                   + 40.0 * cv2.GaussianBlur(bar, (0, 0), 0.7))[..., None]
-    after = np.clip(after, 0, 255).astype(np.uint8)
+    return np.clip(after, 0, 255).astype(np.uint8)
+
+
+def still_camera():
+    """A camera whose picture is the size of a real camera's larger still."""
+    return straightening.camera(width=1600, focal=940.0)
+
+
+def test_through_a_camera_the_view_found_on_the_empty_tips_reads_the_liquid():
+    """The whole chain: a camera's picture, straightened by the view found on it, then read."""
+    model = still_camera()
+    empty = straightening.picture(model)
+    view = tip_view.tip_view(empty, straightening.COUNT, straightening.PITCH_MM, focal_px=model.focal_px)
+    level = 7.0
+    after = with_liquid(model, straightening.picture(model, seed=4), level)
 
     found = liquid_level.liquid_levels(empty, after, view)
 
@@ -348,7 +357,7 @@ def test_through_a_camera_the_view_found_on_the_empty_tips_reads_the_liquid():
 def test_the_command_reads_a_folder_of_pictures_and_writes_a_picture_and_a_report(tmp_path, capsys):
     from scripts import liquid_in_tips
 
-    model = straightening.camera(width=1600, focal=940.0)
+    model = still_camera()
     empty = straightening.picture(model)
     for number, seed in enumerate((3, 5), start=1):
         cv2.imwrite(str(tmp_path / f"before_still_{number}.png"), straightening.picture(model, seed=seed))

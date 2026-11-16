@@ -141,7 +141,12 @@ layer testable with a mock transport and no hardware.
   a camera's view of a row of tips from what is known to be true of them
   (parallel, evenly spaced, ending on one line), needing no solved camera
   and nothing about the tip's shape; the result is kept per camera and kind
-  of tip by `vision/tip_view_store.py`.
+  of tip by `vision/tip_view_store.py`. `vision/liquid_level.py` reads where
+  the liquid stands in each tip from a straightened picture taken before it
+  went in and one after, by what changed in focus, and
+  `vision/tip_levels.py` keeps the levels measured for known volumes and
+  turns a height into a volume from them. Both read saved pictures
+  (`scripts/liquid_in_tips.py`) and are not yet part of the vision service.
   `web/vision_scene.py` restates the collision
   scene's pads and labware as boxes for drawing over a picture; a test holds
   it to the collision scene's numbers.

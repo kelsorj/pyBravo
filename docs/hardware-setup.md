@@ -823,6 +823,126 @@ Things to know:
 - The view is kept in `config/tip_views.local.yaml`, which is not tracked in
   git.
 
+### Reading the liquid in the tips
+
+With a camera looking across the tips, pyBravo can say how high the liquid
+stands in each tip, from a picture taken before the liquid went in and one
+taken after. It reads saved pictures and connects to nothing.
+
+It works on what is in focus. The camera is focused on the tips, so whatever
+is behind them is blurred and can change between the two pictures without
+harm. Liquid shows as fine detail where the empty tip had none: a thin bar
+across the bore at the liquid's surface, and a changed bore from there down
+to the tip's end. Every channel of the head draws the same volume, so the
+surfaces lie on one line across the row. That line is found from all the tips
+together, and each tip is then read on its own beside it.
+
+1. Find the tips for this camera and kind of tip, with the plain card behind
+   them (the section above). A view found that way knows where the tips end,
+   and heights are measured from there. The card is only needed for that
+   step.
+2. Fix the camera's exposure, gain and white balance, so that the two
+   pictures differ only in what changed
+   ([Network camera interface](camera-firmware.md)).
+3. With the tips empty and the head where the tip view was found, take a few
+   of the camera's larger stills and save them in a folder as
+   `before_still_1.jpg`, `before_still_2.jpg` and so on.
+4. Draw the liquid, bring the head back to the same place, and take the same
+   number of stills as `after_still_1.jpg` and so on.
+5. Read them:
+
+```bash
+uv run --extra vision python -B scripts/liquid_in_tips.py /path/to/captures \
+    --camera side --tip-id st_10ul
+```
+
+It prints each tip's height in millimetres and writes `liquid_levels.png` and
+`liquid_levels.json` into `liquid-levels/` in the folder. The picture shows
+the tips before, the tips after with a yellow mark either side of each tip at
+its surface and a green one at its end, and what changed in focus. The marks
+are never drawn across a bore, so each surface can be checked by eye.
+
+Things to know:
+
+- A tip with no surface of its own beside the line the others share is marked
+  `?` and named. That is the tip to look at: it drew short, or drew nothing,
+  or its surface is hidden. It is not given a level of its own, and a `?` is
+  neither proof that the tip is empty nor that it is full.
+- Use the camera's larger still. The tips need to be about 45 pixels apart or
+  more in the straightened picture; the smaller stream picture is too coarse
+  and the result says so.
+- The head has to come back to the same place. A little to one side is
+  allowed for and reported. Higher or lower is not: the pictures must be
+  taken at one height.
+- Several pictures of each are averaged, which is quieter than one.
+- Add `--self-check` to read half the before pictures against the other half.
+  It should find no liquid. If it finds some, do not trust a reading of those
+  pictures.
+- Without `--camera`, or when no tip view is saved for it, a tip view is
+  found on the before pictures (`--count`, `--pitch-mm`, `--fov-deg`). The
+  tips' ends are then looked for in the pictures themselves, which is good to
+  a few tenths of a millimetre, and when they cannot be told from what is
+  behind them no heights are given.
+- Nothing is asked about the tip's shape. The reading has been tried on real
+  pictures of 10 µL tips; larger tips are covered by drawn pictures only so
+  far.
+- Like every camera check, this is a second pair of eyes. It moves nothing
+  and permits nothing.
+
+#### Measuring what volume stands at what level
+
+The camera reads millimetres. What volume that is depends on the tip's bore,
+so it is measured rather than worked out: draw a known volume, read the
+height, and keep the pair. A handful of volumes across a tip's range make a
+catalogue, and every later reading for the same camera and kind of tip is
+then given in microlitres as well.
+
+For each volume, take the before and after pictures as above, and add
+`--calibrate-ul` with the volume that was drawn:
+
+```bash
+uv run --extra vision python -B scripts/liquid_in_tips.py /path/to/captures_2ul \
+    --camera side --tip-id st_10ul --calibrate-ul 2
+```
+
+- Take a fresh before picture for each volume. A tip that has held liquid
+  does not look quite like a dry one, and the before picture has to be of the
+  tips as they are just before the liquid goes in.
+- Five or six volumes across the range are enough for a tip that tapers
+  evenly, the smallest and largest volumes you mean to check among them.
+  Between two measured levels the volume is taken to grow as a power of the
+  height, which is how a tapering bore fills.
+- Where a tip changes shape, as a larger tip does where its nozzle meets its
+  body, measure a volume close to either side of the change. A reading that
+  falls between two levels with a change of shape between them can be a
+  tenth out.
+- A reading is kept only when it found liquid, knows the tips' ends, and at
+  least three quarters of the tips agree on the level. Otherwise it says why
+  and keeps nothing.
+- Measuring a volume again adds a reading; the level used is the middle of
+  the readings. Readings of one volume that differ by more than 0.4 mm are
+  pointed out, as are levels that are out of order, and nothing is read from
+  a catalogue that is out of order.
+- A height a little past the lowest or highest measured level is still given
+  a volume, and said to be past it. Further out, no volume is given.
+- With only one volume measured, a tip standing near that level is given a
+  rough volume and the bounds it lies between, since one level does not say
+  how fast the volume grows with height. Measure more volumes before relying
+  on it.
+- Heights differ from tip to tip by a few tenths of a millimetre even when
+  the volumes are the same, mostly because tips do not all seat at one
+  height. A tip view found with the plain card measures each tip from its own
+  end and keeps that small.
+- `--levels` lists what has been measured and `--forget-ul 2` forgets the
+  readings of one volume.
+- `--expect-ul 5` checks a reading against the volume that was meant. It
+  names each tip not within 10 percent of it (`--within-percent`), or with no
+  volume read, and the command ends with status 1 if there are any.
+- The catalogue is for one camera mount and one kind of tip, and is kept in
+  `config/tip_levels.local.yaml`, which is not tracked in git. Move the
+  camera, or find the tips again with the head somewhere else, and measure
+  again.
+
 ### Barcode reader
 
 A **Microscan MS-3** fixed-mount scanner can be attached over a serial port and

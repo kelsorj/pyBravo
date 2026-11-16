@@ -93,8 +93,10 @@ STEEPEST_PITCHES = 0.1
 # A tip's own surface is looked for this far either side of the line the row shares.
 BESIDE_LINE_MM = 0.6
 # The least evidence for a tip's own surface beside the line the row shares. A tip is not read anywhere
-# else: one bar somewhere along one tip is too easily something behind it.
-SEEN_BESIDE_LINE = 5.0
+# else: one bar somewhere along one tip is too easily something behind it. Set where, in drawn scenes
+# with a busy background, an empty tip among full ones is never taken for a full one: calling an empty
+# tip full is the worse mistake, and a full tip left unread is only asked about.
+SEEN_BESIDE_LINE = 6.0
 # Tips closer together than this in the straightened picture are too small in it to be read well.
 SMALL_PITCH_PX = 45.0
 # The surfaces make a line when this share of the tips, and at least this many, have their own on it.
@@ -656,11 +658,13 @@ END_COLOUR = (90, 230, 90)
 UNSEEN_COLOUR = (90, 90, 255)
 
 
-def marked(found: LiquidLevels, width: int = 1500) -> np.ndarray:
+def marked(found: LiquidLevels, width: int = 1500, volumes_ul: list[float | None] | None = None) -> np.ndarray:
     """A picture of the result: the tips before, the tips after with each surface marked, and what changed.
 
     The marks are drawn either side of each tip and never across its bore, so
-    the surface itself stays in view to be checked by eye.
+    the surface itself stays in view to be checked by eye. With ``volumes_ul``,
+    one for each tip from a catalogue of measured levels, each tip is labelled
+    with its volume, and with its height where the catalogue has no volume for it.
     """
     if found.after is None or found.before is None or found.changed is None:
         raise LiquidError("This result does not hold its pictures")
@@ -691,10 +695,16 @@ def marked(found: LiquidLevels, width: int = 1500) -> np.ndarray:
     glow = cv2.applyColorMap(sized(glow), cv2.COLORMAP_INFERNO)
 
     numbers = np.full((52, width, 3), 28, np.uint8)
-    for tip, column in zip(found.tips, found.columns, strict=True):
+    for index, (tip, column) in enumerate(zip(found.tips, found.columns, strict=True)):
         x = int(round(column * scale))
+        volume = volumes_ul[index] if volumes_ul is not None and index < len(volumes_ul) else None
         if tip.seen:
-            text = f"{tip.height_mm:.1f}" if tip.height_mm is not None else "seen"
+            if volume is not None:
+                text = f"{volume:.1f}"
+            elif tip.height_mm is not None:
+                text = f"{tip.height_mm:.1f}" + ("mm" if volumes_ul is not None else "")
+            else:
+                text = "seen"
             colour = SURFACE_COLOUR
         else:
             text, colour = "?", UNSEEN_COLOUR
@@ -703,12 +713,14 @@ def marked(found: LiquidLevels, width: int = 1500) -> np.ndarray:
         size = cv2.getTextSize(str(tip.tip), cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)[0][0]
         cv2.putText(numbers, str(tip.tip), (x - size // 2, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (170, 170, 170), 1,
                     cv2.LINE_AA)
+    measure = ("Microlitres in each tip, from the measured levels (mm where they do not reach)" if volumes_ul is not None
+               else "Millimetres of liquid above each tip's end")
     seen = sum(tip.seen for tip in found.tips)
     summary = (f"After: a surface seen in {seen} of {len(found.tips)} tips"
                + (f", {found.height_mm:.1f} mm above the tip ends" if found.height_mm is not None else "")
                + ". Yellow = surface, green = tip end") if found.liquid else "After: no liquid surface found"
     return np.vstack([titled("Before: the tips empty"), sized(found.before),
                       titled(summary), after,
-                      titled("Millimetres of liquid above each tip's end (tip number beneath); ? = no surface seen"),
+                      titled(f"{measure}; tip number beneath; ? = no surface seen"),
                       numbers,
                       titled("What changed in focus between the two: each column of liquid shows as a wedge"), glow])
