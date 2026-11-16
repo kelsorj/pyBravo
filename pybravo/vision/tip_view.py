@@ -464,6 +464,9 @@ class TipView:
     # amount to take it out. Empty when there is nothing to take out.
     sag: list[float] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Whether ``end_row`` was measured from tip ends plain to see, or, with a busy background, worked out
+    # from the tips' taper, which is good enough to straighten by and not to measure from.
+    ends_seen: bool = True
 
     def tip_column(self, index: int) -> float:
         """The column of the straightened picture that tip ``index`` runs down."""
@@ -496,7 +499,7 @@ class TipView:
                 "count": self.count, "end_row": float(self.end_row), "pitch_px": float(self.pitch_px),
                 "px_per_mm": float(self.px_per_mm), "source_width": self.source_width,
                 "source_height": self.source_height, "tilt_deg": float(self.tilt_deg), "fan_deg": float(self.fan_deg),
-                "sag": [float(v) for v in self.sag], "notes": list(self.notes)}
+                "sag": [float(v) for v in self.sag], "notes": list(self.notes), "ends_seen": bool(self.ends_seen)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TipView:
@@ -505,7 +508,10 @@ class TipView:
                    pitch_px=float(data["pitch_px"]), px_per_mm=float(data["px_per_mm"]),
                    source_width=int(data["source_width"]), source_height=int(data["source_height"]),
                    tilt_deg=float(data.get("tilt_deg", 0.0)), fan_deg=float(data.get("fan_deg", 0.0)),
-                   sag=[float(v) for v in data.get("sag", [])], notes=list(data.get("notes", [])))
+                   sag=[float(v) for v in data.get("sag", [])], notes=list(data.get("notes", [])),
+                   # A view saved before this was recorded says it in its notes.
+                   ends_seen=bool(data.get("ends_seen", not any("could not be seen plainly" in str(note)
+                                                                  for note in data.get("notes", [])))))
 
 
 def default_focal_px(width: int) -> float:
@@ -962,7 +968,7 @@ def tip_view(image: np.ndarray, count: int, pitch_mm: float, focal_px: float | N
 
     view = TipView(matrix=matrix, width=out_width, height=out_height, count=count, end_row=float(end_row),
                    pitch_px=float(pitch_px), px_per_mm=float(px_per_mm), source_width=width, source_height=height,
-                   sag=sag, notes=notes)
+                   sag=sag, notes=notes, ends_seen=bool(ends_seen))
     # What was wrong with the picture, for showing: the slope of the end line and the fan of the tips.
     last_column = first_column + (count - 1) * pitch_px
     corners = view.to_picture([[first_column, end_row], [last_column, end_row], [first_column, 0.0], [last_column, 0.0]])
@@ -982,7 +988,7 @@ def scaled(view: TipView, width: int, height: int) -> TipView:
     return TipView(matrix=view.matrix @ to_own, width=view.width, height=view.height, count=view.count,
                    end_row=view.end_row, pitch_px=view.pitch_px, px_per_mm=view.px_per_mm, source_width=int(width),
                    source_height=int(height), tilt_deg=view.tilt_deg, fan_deg=view.fan_deg, sag=list(view.sag),
-                   notes=list(view.notes))
+                   notes=list(view.notes), ends_seen=view.ends_seen)
 
 
 def straighten(image: np.ndarray, view: TipView) -> np.ndarray:
