@@ -10,7 +10,9 @@ DEFAULT_VISION_SERVICE_URL = os.getenv("PYBRAVO_VISION_SERVICE_URL", "http://127
 
 
 class VisionServiceError(RuntimeError):
-    pass
+    def __init__(self, detail: str, status_code: int | None = None) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
 
 
 class VisionServiceClient:
@@ -41,7 +43,7 @@ class VisionServiceClient:
                 return json.loads(content) if content else {}
         except urllib.error.HTTPError as exc:  # pragma: no cover - thin network wrapper
             detail = exc.read().decode("utf-8", errors="ignore").strip()
-            raise VisionServiceError(detail or f"Vision service HTTP {exc.code}") from exc
+            raise VisionServiceError(detail or f"Vision service HTTP {exc.code}", exc.code) from exc
         except urllib.error.URLError as exc:  # pragma: no cover - thin network wrapper
             raise VisionServiceError(f"Vision service unavailable at {self.base_url}") from exc
 
@@ -67,7 +69,7 @@ class VisionServiceClient:
                 return content, content_type
         except urllib.error.HTTPError as exc:  # pragma: no cover - thin network wrapper
             detail = exc.read().decode("utf-8", errors="ignore").strip()
-            raise VisionServiceError(detail or f"Vision service HTTP {exc.code}") from exc
+            raise VisionServiceError(detail or f"Vision service HTTP {exc.code}", exc.code) from exc
         except urllib.error.URLError as exc:  # pragma: no cover - thin network wrapper
             raise VisionServiceError(f"Vision service unavailable at {self.base_url}") from exc
 
@@ -95,8 +97,7 @@ class VisionServiceClient:
                 return content, content_type, dict(response.headers.items())
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="ignore").strip()
-            error = VisionServiceError(detail or f"Vision service HTTP {exc.code}")
-            error.status_code = exc.code
+            error = VisionServiceError(detail or f"Vision service HTTP {exc.code}", exc.code)
             raise error from exc
         except urllib.error.URLError as exc:
             raise VisionServiceError(f"Vision service unavailable at {self.base_url}") from exc

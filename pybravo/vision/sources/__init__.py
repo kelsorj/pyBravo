@@ -28,6 +28,14 @@ def create_source(config) -> CameraSource:
         from pybravo.vision.sources.orbbec import OrbbecSource
 
         return OrbbecSource(config.id, **options, **common)
+    if config.kind == "realsense":
+        from pybravo.vision.sources.realsense import RealSenseSource
+
+        return RealSenseSource(config.id, **options, **common)
+    if config.kind == "femto_bridge":
+        from pybravo.vision.sources.femto_bridge import FemtoBridgeSource
+
+        return FemtoBridgeSource(config.id, **options, **common)
     if config.kind in ("static", "replay"):
         from pybravo.vision.sources.playback import ReplaySource, StaticSource
 

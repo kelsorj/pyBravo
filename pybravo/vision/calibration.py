@@ -111,6 +111,8 @@ class DeckCalibration:
     image_width: int = 0
     image_height: int = 0
     reference_image_path: Optional[str] = None
+    # The physical sensor and stream geometry this pixel calibration belongs to.
+    camera_identity: dict[str, Any] | None = None
 
     def get_roi(self, location: int) -> Optional[ROI]:
         return self.rois.get(location)
@@ -125,6 +127,8 @@ class DeckCalibration:
         }
         if self.reference_image_path:
             data["reference_image_path"] = self.reference_image_path
+        if self.camera_identity is not None:
+            data["camera_identity"] = self.camera_identity
         rois_dict: dict[str, Any] = {}
         for loc, roi in sorted(self.rois.items()):
             rois_dict[f"location_{loc}"] = {"points": roi.points}
@@ -142,6 +146,7 @@ class DeckCalibration:
             image_width=data.get("image_width", 0),
             image_height=data.get("image_height", 0),
             reference_image_path=data.get("reference_image_path"),
+            camera_identity=data.get("camera_identity"),
         )
         rois_data = data.get("rois") or {}
         for key, roi_data in rois_data.items():

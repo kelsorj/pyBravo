@@ -301,6 +301,23 @@ The camera stack is deliberately not part of the base install:
   the region-of-interest overlays. Install it if you want the preview and
   calibration overlays.
 
+### RealSense depth cameras
+
+Install the `vision` extra in the project environment. RealSense cameras use
+the optional `pyrealsense2` SDK instead of the Orbbec SDK. On platforms with an
+official wheel, install `pyrealsense2` into that same environment. On macOS,
+run `./scripts/install_realsense_macos.sh` once. It builds pinned SDK version
+2.59.2 inside the ignored `.venv/` directory, using Homebrew's `libusb` and
+`pkgconf`. It does not change camera firmware or USB permissions.
+
+The [SDK's macOS installation notes](https://dev.realsenseai.com/installation/macos-installation-for-realsense-sdk/)
+describe limitations, including elevated USB access on some macOS versions.
+A successful SDK import or RGB preview does not establish working depth;
+check the live depth diagnostics in Vision Calibration. Configure the camera
+with `kind: realsense` and the `depth` role as described in
+[hardware setup](hardware-setup.md). Its serial and stream geometry must match
+the saved deck calibration before depth verification is available.
+
 ### Profile settings
 
 The camera is configured per profile under the `vision:` block. The shipped

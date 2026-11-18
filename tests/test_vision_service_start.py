@@ -85,18 +85,22 @@ async def test_start_is_refused_when_vision_is_disabled(monkeypatch):
     assert refused.value.status_code == 404
 
 
-async def test_service_stream_is_relayed_and_an_unreachable_service_is_a_503(vision_on, monkeypatch):
+@pytest.mark.parametrize("endpoint,path", [
+    (server.get_vision_stream_depth, "/stream/depth"),
+    (server.get_vision_stream_depth_native, "/stream/depth/native"),
+])
+async def test_service_stream_is_relayed_and_an_unreachable_service_is_a_503(vision_on, monkeypatch, endpoint, path):
     monkeypatch.setattr(server, "_vision_client", lambda: _Client())
 
     async def fake_stream(url):
         async def body():
             yield b"--frame\r\n"
 
-        assert url == "http://127.0.0.1:9/stream/depth"
+        assert url == "http://127.0.0.1:9" + path
         return "multipart/x-mixed-replace; boundary=frame", body()
 
     monkeypatch.setattr(server, "open_http_stream", fake_stream)
-    response = await server.get_vision_stream_depth()
+    response = await endpoint()
     assert response.media_type == "multipart/x-mixed-replace; boundary=frame"
     assert [chunk async for chunk in response.body_iterator] == [b"--frame\r\n"]
 
@@ -107,6 +111,20 @@ async def test_service_stream_is_relayed_and_an_unreachable_service_is_a_503(vis
     with pytest.raises(HTTPException) as down:
         await server.get_vision_stream()
     assert down.value.status_code == 503 and "unavailable" in down.value.detail
+
+
+async def test_native_preview_uses_the_full_depth_route_off_the_server_thread(vision_on, monkeypatch):
+    def request_bytes(path, **kwargs):
+        assert path == "/preview/depth/native"
+        assert threading.current_thread().name.startswith("vision-call")
+        return b"native-depth-image", "image/jpeg"
+
+    client = _Client()
+    client.request_bytes = request_bytes
+    monkeypatch.setattr(server, "_vision_client", lambda: client)
+    response = await server.get_vision_preview_depth_native()
+    assert response.body == b"native-depth-image"
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 async def test_existing_vision_proxies_still_answer_and_map_errors(vision_on, monkeypatch):

@@ -526,10 +526,19 @@
 
         <div class="card">
           <h2>Live Preview</h2>
-          <p>Use this to confirm the depth camera sees the deck. RGB and colorized depth are shown side by side. With no depth camera attached this shows the saved reference picture, not a live one.</p>
+          <p>Check the back camera's RGB and measured depth together. A color picture alone does not confirm that distance measurement is working. A configured depth camera never falls back to another camera or a saved photograph.</p>
+          <div id="depth-camera-details" class="mono" role="status">Refresh status to inspect the selected depth camera.</div>
           <div class="actions">
             <button id="btn-refresh-preview" class="secondary">Refresh Preview</button>
+            <label for="depth-preview-mode">Depth view</label>
+            <select id="depth-preview-mode">
+              <option id="depth-preview-native" value="native" selected>Full depth sensor</option>
+              <option value="aligned">Aligned to RGB</option>
+            </select>
           </div>
+          <p id="depth-preview-description">Full depth sensor shows its complete field of view. The RGB camera has a separate, narrower view. Black pixels have no measured depth.</p>
+          <p>Click the RGB preview to measure a point in the latest live depth frame. Keep the scene still: the measurement may be newer than the displayed picture. X, Y and Z are in the camera's coordinates, in millimetres.</p>
+          <div id="depth-point-result" class="mono" role="status" aria-live="polite">No point measured.</div>
           <div class="preview-grid">
             <div>
               <div class="preview-label">RGB</div>
@@ -538,7 +547,7 @@
               </div>
             </div>
             <div>
-              <div class="preview-label">Depth</div>
+              <div class="preview-label" id="depth-preview-label">Depth — full sensor</div>
               <div id="preview-frame-depth" class="preview-frame">
                 <div class="preview-placeholder">No depth preview loaded yet.</div>
               </div>
@@ -589,12 +598,19 @@
   <script type="module" src="/static/src/camera-overlay.js?v=1"></script>
   <script>
     const uiState = {
+      statusLoaded: false,
       featureEnabled: false,
       serviceReachable: false,
       sdkLoaded: false,
       cameraFound: false,
       calibrationLoaded: false,
       baselinesLoaded: false,
+      depthReady: false,
+      calibrationMatches: true,
+      cameraMessage: '',
+      deviceAccess: '',
+      calibrationReason: '',
+      nativePreviewFallback: false,
     };
     let latestPreviewUrls = { rgb: null, depth: null };
     let liveDetectTimer = null;
@@ -692,6 +708,7 @@
         { label: 'Vision service reachable', state: uiState.serviceReachable ? 'good' : (uiState.featureEnabled ? 'warn' : 'bad') },
         { label: 'SDK loaded', state: uiState.sdkLoaded ? 'good' : (uiState.serviceReachable ? 'warn' : 'bad') },
         { label: 'Camera found', state: uiState.cameraFound ? 'good' : (uiState.serviceReachable ? 'warn' : 'bad') },
+        { label: 'Valid live depth', state: uiState.depthReady ? 'good' : 'warn' },
         { label: 'Calibration loaded', state: uiState.calibrationLoaded ? 'good' : (uiState.featureEnabled ? 'warn' : 'bad') },
         { label: 'Empty-deck baselines loaded', state: uiState.baselinesLoaded ? 'good' : (uiState.calibrationLoaded ? 'warn' : 'bad') },
       ];
@@ -713,12 +730,16 @@
       const btnVerify = document.getElementById('btn-verify-deck');
 
       btnStartService.disabled = !uiState.featureEnabled;
-      btnCalibration.disabled = !uiState.featureEnabled || !uiState.serviceReachable;
-      btnBaselines.disabled = !uiState.featureEnabled || !uiState.serviceReachable || !uiState.cameraFound || !uiState.calibrationLoaded;
+      btnCalibration.disabled = !uiState.featureEnabled || !uiState.serviceReachable || !uiState.cameraFound || !uiState.depthReady;
+      btnBaselines.disabled = !uiState.featureEnabled || !uiState.serviceReachable || !uiState.depthReady || !uiState.calibrationLoaded;
       btnViewCalibration.disabled = !uiState.featureEnabled || !uiState.serviceReachable;
-      btnVerify.disabled = !uiState.featureEnabled || !uiState.serviceReachable || !uiState.calibrationLoaded || !uiState.baselinesLoaded;
+      btnVerify.disabled = !uiState.featureEnabled || !uiState.serviceReachable || !uiState.depthReady || !uiState.calibrationLoaded || !uiState.baselinesLoaded;
 
-      if (!uiState.featureEnabled) {
+      if (!uiState.statusLoaded) {
+        headline.textContent = 'Checking Depth Camera';
+        headline.className = 'state-headline warn';
+        help.textContent = 'Reading the selected camera and its driver status…';
+      } else if (!uiState.featureEnabled) {
         headline.textContent = 'Feature Disabled';
         headline.className = 'state-headline bad';
         help.textContent = 'Enable the deck verification camera in the active profile first. Then start the service from the repo root with: python -m pybravo.vision_service';
@@ -729,11 +750,19 @@
       } else if (!uiState.sdkLoaded) {
         headline.textContent = 'SDK Not Loaded';
         headline.className = 'state-headline bad';
-        help.textContent = 'The service is up, but pyorbbecsdk is not loading yet. Confirm the local SDK tree exists and the vision profile settings point to it before continuing.';
+        help.textContent = uiState.cameraMessage || 'The selected camera driver could not load. Check the provider and its SDK installation.';
       } else if (!uiState.cameraFound) {
-        headline.textContent = 'Camera Not Detected';
+        headline.textContent = uiState.deviceAccess === 'blocked' ? 'Camera Access Blocked' : 'Depth Camera Unavailable';
         headline.className = 'state-headline warn';
-        help.textContent = 'No depth camera is attached. Any picture shown under Live Preview is the saved reference photo, not the deck as it is now, and deck verification cannot run.';
+        help.textContent = uiState.cameraMessage || 'The selected depth camera has no fresh paired frames. Check its USB connection, device permissions and whether another program is using it.';
+      } else if (!uiState.depthReady) {
+        headline.textContent = 'No Valid Depth Yet';
+        headline.className = 'state-headline warn';
+        help.textContent = 'The camera is sending pictures but has no valid aligned depth. Aim it at a matte surface, increase the distance, and check the USB connection and stream settings.';
+      } else if (!uiState.calibrationMatches) {
+        headline.textContent = 'This Camera Needs Its Own Calibration';
+        headline.className = 'state-headline warn';
+        help.textContent = uiState.calibrationReason;
       } else if (!uiState.calibrationLoaded) {
         headline.textContent = 'Camera Detected, Not Calibrated';
         headline.className = 'state-headline warn';
@@ -756,17 +785,49 @@
         const data = await api('/api/vision/status');
         const liveCamera = data.camera || {};
         const cal = data.calibration || {};
-        const calFile = cal.file || {};
-        const sdkStatus = calFile.sdk_status || {};
         uiState.featureEnabled = true;
         uiState.serviceReachable = true;
-        uiState.sdkLoaded = Boolean(sdkStatus.sdk_available);
+        uiState.sdkLoaded = liveCamera.sdk_available === true;
+        uiState.cameraMessage = liveCamera.message || '';
+        uiState.deviceAccess = liveCamera.device_access || '';
         // The saved reference photo standing in for an absent depth camera is
         // not a camera. Calling it one put "Camera found" and "Ready to Verify"
         // on a page with no camera attached.
         uiState.cameraFound = liveCamera.camera_available === true && liveCamera.mode !== 'static_image';
-        uiState.calibrationLoaded = Boolean(cal.rois_complete);
-        uiState.baselinesLoaded = Number(cal.baselines_defined || 0) === 9;
+        uiState.depthReady = uiState.cameraFound && (liveCamera.depth ? liveCamera.depth.available === true && liveCamera.depth.aligned_to_color === true : liveCamera.mode === 'femto_bolt');
+        uiState.calibrationMatches = cal.camera_match?.compatible !== false;
+        uiState.calibrationReason = cal.camera_match?.reason || '';
+        uiState.calibrationLoaded = Boolean(cal.rois_complete) && uiState.calibrationMatches;
+        uiState.baselinesLoaded = Number(cal.baselines_defined || 0) === 9 && uiState.calibrationMatches;
+        const device = liveCamera.device_info || {};
+        const depth = liveCamera.depth || {};
+        const nativeDepth = liveCamera.native_depth || {};
+        const cameraLabel = [liveCamera.name || liveCamera.camera_id || 'Depth camera', liveCamera.provider, device.name, device.serial ? `Serial ${device.serial}` : '', device.usb_type ? `USB ${device.usb_type}` : ''].filter(Boolean).join(' · ');
+        const describeDepth = (label, view) => {
+          if (view.supported === false) return `${label}: unavailable for this camera.`;
+          const coverage = typeof view.valid_fraction === 'number' ? `${(view.valid_fraction * 100).toFixed(1)}% valid pixels` : 'no live measurements';
+          const size = view.size ? `${view.size[0]} × ${view.size[1]} · ` : '';
+          const fov = view.fov ? ` · field of view ≈ ${view.fov.horizontal_deg.toFixed(1)}° × ${view.fov.vertical_deg.toFixed(1)}°` : '';
+          const distance = Number.isFinite(view.median_mm) ? ` · median ${view.median_mm.toFixed(1)} mm · nearest ${view.min_mm.toFixed(1)} mm` : '';
+          return `${label}: ${size}${coverage}${fov}${distance}`;
+        };
+        const rate = Number.isFinite(liveCamera.fps)
+          ? `Paired camera frames: ${liveCamera.fps.toFixed(1)} fps${device.color_profile?.fps ? ` · requested ${device.color_profile.fps} fps` : ''}` : '';
+        setText('depth-camera-details', [cameraLabel, rate, describeDepth('Full depth sensor', nativeDepth), describeDepth('Aligned to RGB', depth), liveCamera.message || ''].filter(Boolean).join('\n'));
+        // An older running service may supply live RGB/depth without a native-view API.
+        const nativeSupported = typeof nativeDepth.supported === 'boolean' ? nativeDepth.supported : (uiState.cameraFound ? false : null);
+        if (typeof nativeSupported === 'boolean') {
+          document.getElementById('depth-preview-native').disabled = !nativeSupported;
+          if (!nativeSupported && document.getElementById('depth-preview-mode').value === 'native') {
+            uiState.nativePreviewFallback = true;
+            document.getElementById('depth-preview-mode').value = 'aligned';
+            loadDepthPreview();
+          } else if (nativeSupported && uiState.nativePreviewFallback) {
+            uiState.nativePreviewFallback = false;
+            document.getElementById('depth-preview-mode').value = 'native';
+            loadDepthPreview();
+          }
+        }
         setText('vision-status', JSON.stringify(data, null, 2));
       } catch (err) {
         const message = String(err.message || err);
@@ -774,10 +835,12 @@
         uiState.serviceReachable = false;
         uiState.sdkLoaded = false;
         uiState.cameraFound = false;
+        uiState.depthReady = false;
         uiState.calibrationLoaded = false;
         uiState.baselinesLoaded = false;
         setText('vision-status', message);
       }
+      uiState.statusLoaded = true;
       updateCurrentState();
     }
 
@@ -798,7 +861,9 @@
         uiState.featureEnabled = true;
         uiState.serviceReachable = true;
         uiState.calibrationLoaded = Boolean(data.calibrated);
-        uiState.baselinesLoaded = Boolean(data.calibration?.depth_baselines && Object.keys(data.calibration.depth_baselines).length === 9);
+        uiState.calibrationMatches = data.camera_match?.compatible !== false;
+        uiState.calibrationReason = data.camera_match?.reason || '';
+        uiState.baselinesLoaded = uiState.calibrationMatches && Boolean(data.calibration?.depth_baselines && Object.keys(data.calibration.depth_baselines).length === 9);
         setText('calibration-status', JSON.stringify(data, null, 2));
       } catch (err) {
         const message = String(err.message || err);
@@ -856,10 +921,37 @@
       frame.replaceChildren(image);
     }
 
+    function loadDepthPreview() {
+      const native = document.getElementById('depth-preview-mode').value === 'native';
+      setText('depth-preview-label', native ? 'Depth — full sensor' : 'Depth — aligned to RGB');
+      setText('depth-preview-description', native
+        ? 'Full depth sensor shows its complete field of view. The RGB camera has a separate, narrower view. Black pixels have no measured depth.'
+        : 'Aligned depth uses the RGB camera’s view so its pixels correspond to the color picture. Depth outside that view is not shown. Black pixels have no measured depth.');
+      setPreviewStream(native ? '/api/vision/stream/depth/native' : '/api/vision/stream/depth', 'preview-frame-depth', native ? 'Full depth sensor' : 'Aligned depth');
+    }
+
     async function loadPreview() {
       setPreviewStream('/api/vision/stream', 'preview-frame-rgb', 'RGB');
-      setPreviewStream('/api/vision/stream/depth', 'preview-frame-depth', 'Depth');
+      loadDepthPreview();
+      await refreshStatus();
     }
+
+    document.getElementById('preview-frame-rgb').addEventListener('click', async (event) => {
+      const image = event.target;
+      if (!(image instanceof HTMLImageElement) || !image.naturalWidth) return;
+      const bounds = image.getBoundingClientRect();
+      const x = Math.floor((event.clientX - bounds.left) * image.naturalWidth / bounds.width);
+      const y = Math.floor((event.clientY - bounds.top) * image.naturalHeight / bounds.height);
+      if (x < 0 || y < 0 || x >= image.naturalWidth || y >= image.naturalHeight) return;
+      setText('depth-point-result', `Measuring pixel (${x}, ${y})…`);
+      try {
+        const result = await api(`/api/vision/depth/point?x=${x}&y=${y}`);
+        const point = result.point_mm;
+        setText('depth-point-result', `Pixel (${x}, ${y}) · X ${point.x.toFixed(2)}, Y ${point.y.toFixed(2)}, Z ${point.z.toFixed(2)} mm · ${new Date(result.captured_at * 1000).toLocaleTimeString()} · latest live frame, camera coordinates`);
+      } catch (error) {
+        setText('depth-point-result', `No measurement at (${x}, ${y}): ${error.message}`);
+      }
+    });
 
     async function runCalibration() {
       const notes = document.getElementById('calibration-notes').value || '';
@@ -1001,12 +1093,15 @@
     document.getElementById('btn-edit-one-roi').addEventListener('click', editOneRoi);
     document.getElementById('btn-verify-deck').addEventListener('click', verifyDeck);
     document.getElementById('btn-refresh-preview').addEventListener('click', loadPreview);
+    document.getElementById('depth-preview-mode').addEventListener('change', () => {
+      uiState.nativePreviewFallback = false;
+      loadDepthPreview();
+    });
     document.getElementById('btn-cameras-refresh').addEventListener('click', refreshCameras);
     document.getElementById('btn-live-detect-start').addEventListener('click', startLiveDetect);
     document.getElementById('btn-live-detect-stop').addEventListener('click', stopLiveDetect);
 
     updateCurrentState();
-    refreshStatus();
     loadCalibration();
     loadPreview();
     // The camera view is a module, which runs after this script but before

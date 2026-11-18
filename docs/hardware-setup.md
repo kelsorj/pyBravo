@@ -527,6 +527,23 @@ deck and used to check that the physical deck matches the software's model
 before a run: which locations are occupied, and whether that agrees with the
 configured deck layout.
 
+On Apple Silicon macOS, use the experimental native USB/Metal bridge described
+in [Femto Bolt on macOS](femto-bolt-macos.md). It supplies RGB and depth to the
+main **Cameras** panel with `kind: femto_bridge`, an explicit camera serial and
+a loopback bridge URL (normally `http://127.0.0.1:8127`). Start it with
+`--conversion-backend native --native-profile-dir /path/to/private/unit/profiles`.
+The native worker builds with the Xcode Command Line Tools and requires saved
+NVRAM plus provisioned profiles for that exact unit and depth mode. Profiles
+contain private factory tables and locally translated vendor shaders; automatic
+provisioning for arbitrary cameras is not yet available. Native operation does
+not require Docker and does not fall back to it. The optional Docker backend
+is retained for reference comparisons. See the guide for validation limits and
+automatic deck checks; a depth preview is not independent accuracy validation.
+
+The following SDK-service setup applies to platforms supported by the installed
+SDK; it does not enable the Bolt's unsupported macOS depth API. The native
+bridge above uses its own capture helper rather than `pyorbbecsdk` bindings.
+
 The camera is driven by a **separate vision service** — a small HTTP service
 that owns the camera and exposes preview, calibration, and verification
 endpoints. The main server proxies to it and never touches the camera directly.
@@ -576,6 +593,75 @@ tells you nothing about the real deck.
 
 Camera verification is an assistive check, not a safety interlock. It does not
 prevent motion.
+
+### RealSense back depth camera
+
+Use `kind: realsense` for a RealSense camera. A `uvc` entry provides a color
+picture and cannot supply calibrated depth. The RealSense SDK Python bindings
+must be available to the interpreter that runs the vision service; the Orbbec
+`sdk_root` setting does not select or install that driver.
+
+Add the camera to the installation's untracked `config/cameras.local.yaml`:
+
+```yaml
+cameras:
+  - id: back
+    kind: realsense
+    name: Back depth camera
+    roles: [depth, deck_overview]
+    serial: "YOUR_CAMERA_SERIAL"
+    depth_width: 480
+    depth_height: 270
+    color_width: 424
+    color_height: 240
+    fps: 30
+```
+
+These defaults use 480×270 depth and 424×240 color at 30 FPS for a D435 on
+USB 2. The [D400 series datasheet, Table 4-8](https://www.realsenseai.com/wp-content/uploads/2026/03/RealSense-D400-Series-Datasheet-Mar-2026.pdf)
+lists 480×270 as a USB 2 depth mode; its 424×240 entry is a color mode.
+The smaller widescreen color image leaves more USB bandwidth for depth and
+can show a wider horizontal field than a 640×480 color profile.
+Requesting 424×240 depth over USB 2 can therefore fail even at a low frame
+rate. Explicit settings remain available for other supported profiles,
+including 424×240 depth on USB 3. The service checks the exact requested
+profiles and reports incompatible settings without silently changing them.
+
+Keep existing entries when adding this one. Exactly one enabled camera may
+have the `depth` role. The vision service uses that camera's existing hub
+stream for both preview and deck measurements. If it is unavailable, the
+service reports the error; it never substitutes an Orbbec camera or an old
+reference photograph. **Find cameras** currently finds network cameras;
+it does not enumerate USB depth devices.
+
+In **Vision Calibration**, refresh status and inspect **Live Preview**. It
+shows the selected model, serial, USB connection and the fraction of pixels
+with measured depth, plus their nearest and median distance. Missing depth
+pixels remain missing. Aim at a stationary matte surface, move it through the
+working distances, and check coverage before relying on close measurements.
+Click the RGB picture to read a 3D point from the latest live pair. Measurements
+include their capture time and are in camera coordinates, not the robot's
+deck coordinates; keep the scene still because a click can sample a newer
+frame than the picture on screen. A colored depth preview alone is not an
+accuracy calibration.
+
+The native depth view shows the depth sensor's complete image. The aligned
+depth view uses the color camera's field of view so its pixels match the RGB
+picture and deck regions. This can hide depth measurements outside the RGB
+camera's narrower view. Switching previews does not change the captured
+measurement arrays or deck calibration. Unmeasured pixels are black in both
+depth views. The displayed field-of-view angles come from each view's factory
+intrinsics; stereo overlap and missing measurements reduce usable coverage,
+especially at short distances. RGB point measurements still use the aligned
+image; the native depth preview does not use RGB click coordinates.
+
+Changing the sensor or stream geometry requires **Start Guided Calibration**,
+then marking the nine deck regions and capturing new empty-deck baselines.
+The old calibration stays on disk and is not used for a different sensor.
+Starting a new calibration archives the previous regions and preserves the
+previous reference image. Merely inspecting a new camera never replaces
+saved calibration. Camera placement and tip-volume calibration remain
+separate, and existing side-camera volume measurements are unaffected.
 
 ### Network camera
 

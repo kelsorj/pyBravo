@@ -130,6 +130,19 @@ layer testable with a mock transport and no hardware.
   on a thread pool of its own, relays live video to browsers
   (`web/vision_relay.py`, `web/vision_routes.py`), and works fine when it is
   absent. Depth-camera deck verification lives in the same service.
+  A hub camera with the `depth` role supplies its paired frames to deck
+  verification, so it is opened only once. `vision/realsense.py` provides
+  RealSense capture with factory intrinsics, native depth units and color
+  registration; `sources/realsense.py` rejects stale pairs and reports coverage.
+  Point measurements use factory extrinsics to express native depth in the
+  color camera's coordinates. They are not robot motion targets. Deck
+  calibration is bound to the sensor and stream geometry, and a camera change
+  requires new calibration before verification can pass.
+  The depth preview can show either the full native sensor or the depth
+  registered to RGB. Native depth never receives RGB calibration overlays.
+  Paired previews share one render per captured frame, retain capture timestamps
+  and skip repeated frames; camera acquisition and preview delivery are
+  measured separately.
   A camera's position is solved from known points (`vision/pose.py`) and kept
   in an untracked file (`vision/camera_calibration.py`). Using a solved camera
   is plain arithmetic (`vision/projection.py`), so the main server can do it

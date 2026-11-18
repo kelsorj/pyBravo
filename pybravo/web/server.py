@@ -2134,6 +2134,17 @@ async def get_vision_preview_depth():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.get("/api/vision/preview/depth/native", **_route_meta("Vision", "View the full depth sensor", VISION_PREVIEW_DOC))
+async def get_vision_preview_depth_native():
+    _require_vision_enabled()
+    try:
+        content, content_type = await vision_routes.vision_call(
+            _vision_client().request_bytes, "/preview/depth/native", method="GET")
+        return Response(content=content, media_type=content_type, headers={"Cache-Control": "no-store"})
+    except VisionServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.get("/api/vision/detect", include_in_schema=False)
 async def get_vision_detect():
     bravo = _require_vision_enabled()
@@ -2179,6 +2190,12 @@ async def get_vision_stream():
 async def get_vision_stream_depth():
     _require_vision_enabled()
     return await _relay_vision_stream("/stream/depth")
+
+
+@app.get("/api/vision/stream/depth/native", include_in_schema=False)
+async def get_vision_stream_depth_native():
+    _require_vision_enabled()
+    return await _relay_vision_stream("/stream/depth/native")
 
 
 @app.post("/api/vision/calibration/roi/start", **_route_meta("Vision", "Launch the ROI calibration tool", VISION_ROI_CALIBRATION_START_DOC))
@@ -4341,6 +4358,13 @@ async def vision_calibration_page():
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Vision calibration page not found")
     return HTMLResponse(source_path.read_text(encoding="utf-8"))
+
+
+@app.get('/cameras', response_class=HTMLResponse, include_in_schema=False)
+async def cameras_page():
+    source_path = Path(__file__).resolve().parents[2] / 'frontend' / 'cameras.html'
+    return HTMLResponse(_version_static_assets(source_path.read_text(encoding='utf-8'), source_path.parent),
+                        headers=NO_CACHE_HEADERS)
 
 
 @app.put("/api/deck/{location}/labware", **_route_meta("Deck", "Assign labware to a deck location", DECK_DOC))

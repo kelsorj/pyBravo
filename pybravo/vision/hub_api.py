@@ -102,6 +102,77 @@ async def camera_status(camera_id: str) -> dict[str, Any]:
     return _source(camera_id).status()
 
 
+def _femto_source(camera_id: str):
+    source = _source(camera_id)
+    if source.kind != "femto_bridge":
+        raise HTTPException(status_code=400, detail="This camera does not use the local Femto bridge")
+    return source
+
+
+@router.get("/cameras/{camera_id}/femto/status")
+async def femto_status(camera_id: str) -> dict:
+    try:
+        return await asyncio.to_thread(_femto_source(camera_id).bridge_status)
+    except CameraError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/cameras/{camera_id}/femto/calibration")
+async def femto_calibration(camera_id: str, run_id: str | None = None) -> dict:
+    try:
+        return await asyncio.to_thread(_femto_source(camera_id).bridge_calibration, run_id=run_id)
+    except CameraError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/cameras/{camera_id}/femto/calibration")
+async def femto_calibration_run(camera_id: str) -> dict:
+    try:
+        return await asyncio.to_thread(_femto_source(camera_id).bridge_calibration, run=True)
+    except CameraError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/cameras/{camera_id}/depth/native/frame")
+async def camera_native_depth_frame(camera_id: str) -> Response:
+    try:
+        jpeg, captured_at, sequence, stream_id = await asyncio.to_thread(_femto_source(camera_id).native_depth_packet)
+        return Response(jpeg, media_type="image/jpeg", headers={
+            "Cache-Control": "no-store", "X-Captured-At": f"{captured_at:.6f}",
+            "X-Depth-Sequence": str(sequence),
+            "X-Depth-Stream-Id": stream_id or '',
+            "X-Depth-Aligned-To-Color": "false", "X-Depth-Units": "mm",
+        })
+    except CameraError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get('/cameras/{camera_id}/depth/registered/frame')
+async def femto_registered_rgb(camera_id: str) -> Response:
+    try:
+        data = await asyncio.to_thread(_femto_source(camera_id).registered_rgb_jpeg)
+        return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+    except CameraError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get('/cameras/{camera_id}/femto/point')
+async def femto_depth_point(camera_id: str, x: int, y: int, sequence: int, stream_id: str | None = None) -> dict:
+    try:
+        return await asyncio.to_thread(_femto_source(camera_id).bridge_point, x, y, sequence, stream_id)
+    except CameraError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get('/cameras/{camera_id}/femto/calibration/image')
+async def femto_review_image(camera_id: str, run_id: str) -> Response:
+    try:
+        data = await asyncio.to_thread(_femto_source(camera_id).calibration_review_image, run_id)
+        return Response(data, media_type='image/png', headers={'Cache-Control': 'no-store'})
+    except CameraError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 @router.get("/cameras/{camera_id}/frame")
 async def camera_frame(camera_id: str, at: float | None = None, wait_ms: int = 0,
                        max_stale_ms: int | None = None) -> Response:

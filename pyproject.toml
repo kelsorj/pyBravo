@@ -46,6 +46,8 @@ dev = [
     "ruff>=0.1",
     "numpy>=1.24",
     "opencv-python>=4.8",
+    "scipy>=1.10",
+    "Pillow>=10.0",
 ]
 
 # Camera-based deck verification. The Orbbec depth-camera SDK (pyorbbecsdk) is
@@ -54,6 +56,9 @@ dev = [
 vision = [
     "numpy>=1.24",
     "opencv-python>=4.8",
+    "scipy>=1.10",
+    "Pillow>=10.0",
+    "lz4>=4.3,<5",
 ]
 
 # LLM-assisted protocol drafter.

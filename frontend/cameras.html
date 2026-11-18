@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cameras and deck accuracy · pyBravo</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#10171d;color:#e7eef5}
+*{box-sizing:border-box}body{margin:0}main{max-width:1460px;margin:auto;padding:24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;margin-bottom:24px}
+h1{font-size:27px;margin:0}a{color:#98b8ff}button,select{font:inherit;color:inherit;background:#24313f;border:1px solid #526174;border-radius:6px;padding:7px 11px;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}.toolbar,.form-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.panel{background:#17232d;border:1px solid #304251;border-radius:12px;padding:16px;min-width:0}
+.panel h2{font-size:17px;margin:0 0 12px}#rgb img,#depth-panel img{max-height:530px;object-fit:contain;background:#000}
+#notice{margin:12px 0;color:#bfcbd8}.footnote{font-size:13px;color:#a2b3c4;margin-top:20px}summary{cursor:pointer;padding:8px 0}th,td{border-bottom:1px solid #344451}details{margin-top:12px}select{max-width:100%}
+@media(max-width:780px){main{padding:12px}.views{grid-template-columns:1fr}h1{font-size:23px}}
+</style>
+</head>
+<body><main>
+<header><div><a href="/">pyBravo control panel</a><h1>Cameras and deck accuracy</h1></div><div class="toolbar"><label for="camera">Camera</label><select id="camera"></select><button id="refresh">Refresh</button></div></header>
+<p id="notice" role="status">Loading cameras…</p>
+<div class="views"><section class="panel"><h2>RGB</h2><div id="rgb"></div></section><section class="panel" id="depth-panel"></section></div>
+<p class="footnote">Deck checks use the existing markers, measured surfaces and known pad geometry. They run with the robot stationary. Invalid or unresolved measurements remain visible in the saved report.</p>
+</main>
+<script type="module">
+import {createCameraView} from '/static/src/camera-view.js';
+import {createFemtoCameraPanel} from '/static/src/femto-camera-panel.js';
+const apiBase=location.origin, select=document.getElementById('camera'), notice=document.getElementById('notice');
+const view=createCameraView(document.getElementById('rgb'),{apiBase});
+const panel=createFemtoCameraPanel(document.getElementById('depth-panel'),{apiBase,onLiveState:live=>live?view.start():view.stop()});
+let cameras=[];
+function choose(){const camera=cameras.find(item=>item.id===select.value);view.setCamera(camera?.id||null);panel.setCamera(camera);if(camera)view.start();notice.textContent=camera?.kind==='femto_bridge'?'Native depth and factory registered RGB are available in the right-hand view.':'';}
+async function refresh(){try{const response=await fetch('/api/vision/cameras',{cache:'no-store'});const result=await response.json();if(!response.ok)throw new Error(result.detail||'Camera service unavailable');const old=select.value;cameras=result.cameras||[];select.replaceChildren(...cameras.map(camera=>new Option(`${camera.name||camera.id}${camera.connected?'':' · no picture'}`,camera.id)));select.value=cameras.some(c=>c.id===old)?old:(cameras.find(c=>c.kind==='femto_bridge')||cameras.find(c=>c.connected)||cameras[0])?.id||'';choose();if(!cameras.length)notice.textContent='No cameras are configured.';}catch(error){notice.textContent=error.message;}}
+select.addEventListener('change',choose);document.getElementById('refresh').addEventListener('click',refresh);refresh();
+window.addEventListener('pagehide',()=>{view.dispose();panel.dispose();});
+</script></body></html>

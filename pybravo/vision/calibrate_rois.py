@@ -20,6 +20,7 @@ Saved to config/vision_calibration.yaml.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -149,15 +150,20 @@ def run_calibration(image_path: str, locations: list[int] | None = None) -> Deck
     print("Click 4 corners clockwise: top-left, top-right, bottom-right, bottom-left.")
     print("ENTER=confirm, R=redo, U=undo last point, Q=quit.\n")
 
-    # Save reference image
-    ref_path = save_reference_image(image)
-
     # Load existing calibration if any
     existing = load_calibration()
+    # Only the very same captured image can carry the sensor identity forward.
+    same_reference = bool(
+        existing and existing.reference_image_path
+        and Path(existing.reference_image_path).resolve() == Path(image_path).resolve()
+        and existing.image_width == w and existing.image_height == h
+    )
+    ref_path = Path(image_path) if same_reference else save_reference_image(image)
     cal = DeckCalibration(
         image_width=w,
         image_height=h,
         reference_image_path=str(ref_path),
+        camera_identity=existing.camera_identity if same_reference else None,
     )
     if existing and existing.rois:
         cal.rois = dict(existing.rois)

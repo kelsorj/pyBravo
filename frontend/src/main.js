@@ -1558,6 +1558,7 @@ function updateVisionUiVisibility() {
         camerasSection.style.display = visible ? '' : 'none';
         if (visible && !wasVisible) refreshCameraList();
         if (!visible && cameraView) cameraView.stop();
+        if (femtoCameraPanel) femtoCameraPanel.setActive(visible);
     }
 }
 
@@ -1567,6 +1568,28 @@ function updateVisionUiVisibility() {
 // The view connects only while the Config tab is showing it.
 
 let cameraView = null;
+let femtoCameraPanel = null;
+let cameraRows = [];
+
+function syncFemtoCameraPanel(cameraId) {
+    const container = document.getElementById('camera-femto-panel');
+    if (!container || !window.PyBravoFemtoCameraPanel) return;
+    if (!femtoCameraPanel) femtoCameraPanel = window.PyBravoFemtoCameraPanel.createFemtoCameraPanel(container, {
+        apiBase: state.apiBase,
+        onLiveState: (live) => {
+            if (!cameraView) return;
+            if (live) cameraView.start();
+            else cameraView.stop();
+        },
+    });
+    const camera = cameraRows.find(row => row.id === cameraId);
+    femtoCameraPanel.setCamera(camera);
+    const femto = camera?.kind === 'femto_bridge';
+    const pair = document.getElementById('camera-pair');
+    if (pair) pair.style.gridTemplateColumns = femto ? 'repeat(2,minmax(0,1fr))' : 'minmax(0,1fr)';
+    const label = document.getElementById('camera-rgb-label');
+    if (label) label.hidden = !femto;
+}
 
 // What the camera dropdown shows for one camera.
 function cameraOptionLabel(camera) {
@@ -1620,6 +1643,7 @@ async function refreshCameraList() {
         if (note) note.textContent = `Cameras unavailable: ${error.message}. Start the vision service from the header.`;
     }
     const chosen = chooseCamera(cameras, select.value);
+    cameraRows = cameras;
     select.replaceChildren(...cameras.map(camera => {
         const option = document.createElement('option');
         option.value = camera.id;
@@ -1637,6 +1661,7 @@ async function refreshCameraList() {
         else cameraView.stop();
     }
     syncCameraOverlay(chosen);
+    syncFemtoCameraPanel(chosen);
 }
 
 // The expected deck and head, outlined over the live picture of the chosen
@@ -1734,6 +1759,7 @@ document.getElementById('camera-select')?.addEventListener('change', (event) => 
         cameraView.start();
     }
     syncCameraOverlay(event.target.value);
+    syncFemtoCameraPanel(event.target.value);
 });
 document.getElementById('camera-overlay-toggle')?.addEventListener('change', () => syncCameraOverlay(cameraOverlayFor));
 

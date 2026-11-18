@@ -7,6 +7,7 @@ with a static-image fallback for development/testing without hardware.
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import threading
 import time
@@ -34,6 +35,17 @@ class CameraFrame:
     color: np.ndarray  # BGR uint8, HxWx3
     depth: Optional[np.ndarray]  # uint16 mm, HxW (None if unavailable)
     timestamp: float  # time.time() when captured
+    # Optional factory-calibrated depth geometry. Raw arrays retain the SDK's
+    # native units; multiply by depth_scale_m for metres. depth_raw is aligned
+    # to color, while native_depth_raw retains the original depth sensor view.
+    depth_raw: Optional[np.ndarray] = None
+    depth_scale_m: Optional[float] = None
+    depth_intrinsics: Optional[dict] = None
+    native_depth_raw: Optional[np.ndarray] = None
+    native_depth_intrinsics: Optional[dict] = None
+    color_intrinsics: Optional[dict] = None
+    depth_to_color_extrinsics: Optional[dict] = None
+    depth_aligned_to_color: bool = False
 
     @property
     def color_rgb(self) -> np.ndarray:
@@ -41,17 +53,61 @@ class CameraFrame:
             raise RuntimeError("OpenCV (cv2) is required for color conversion")
         return cv2.cvtColor(self.color, cv2.COLOR_BGR2RGB)
 
-    def depth_colorized(self) -> Optional[np.ndarray]:
-        """Return a JET-colorized BGR visualization of the depth map."""
-        if self.depth is None:
+    def depth_colorized(self, native: bool = False) -> Optional[np.ndarray]:
+        """Colorize a depth raster at its original dimensions; holes are black.
+
+        ``native=True`` shows the whole depth sensor view before registration
+        to the colour image. It never substitutes an aligned depth image if
+        native samples or their units are unavailable. Rendering does not
+        change either measurement array.
+        """
+        if native:
+            if self.native_depth_raw is None or self.depth_scale_m is None:
+                return None
+            if not math.isfinite(self.depth_scale_m) or self.depth_scale_m <= 0:
+                raise ValueError("Native depth preview needs a positive depth scale")
+            values = self.native_depth_raw.astype(np.float64) * self.depth_scale_m * 1000.0
+        else:
+            values = self.depth
+        if values is None:
             return None
         if cv2 is None:
             raise RuntimeError("OpenCV (cv2) is required for depth preview")
-        depth = np.where(
-            (self.depth > MIN_DEPTH_MM) & (self.depth < MAX_DEPTH_MM), self.depth, 0
-        )
+        valid = np.isfinite(values) & (values > MIN_DEPTH_MM) & (values < MAX_DEPTH_MM)
+        depth = np.where(valid, values, 0)
         norm = cv2.normalize(depth, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
-        return cv2.applyColorMap(norm, cv2.COLORMAP_JET)
+        colored = cv2.applyColorMap(norm, cv2.COLORMAP_JET)
+        colored[~valid] = 0
+        return colored
+
+    def native_depth_colorized(self) -> Optional[np.ndarray]:
+        """The complete native depth raster, without a colour-camera crop."""
+        return self.depth_colorized(native=True)
+
+    def depth_fov(self, native: bool = False) -> Optional[dict[str, float]]:
+        """Approximate image field of view from factory pinhole intrinsics.
+
+        Use the selected raster's own principal point and focal lengths.
+        Lens distortion and stereo overlap at a particular distance are not
+        included, so these angles describe the image, not valid-depth coverage.
+        """
+        intrinsics = self.native_depth_intrinsics if native else self.depth_intrinsics
+        if not intrinsics:
+            return None
+        try:
+            width, height, fx, fy, ppx, ppy = (
+                float(intrinsics[key]) for key in ("width", "height", "fx", "fy", "ppx", "ppy")
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if not all(math.isfinite(value) for value in (width, height, fx, fy, ppx, ppy)):
+            return None
+        if min(width, height, fx, fy) <= 0:
+            return None
+        # Pixel centers run from 0 to width-1, hence the half-pixel image edges.
+        horizontal = math.atan2(ppx + 0.5, fx) + math.atan2(width - ppx - 0.5, fx)
+        vertical = math.atan2(ppy + 0.5, fy) + math.atan2(height - ppy - 0.5, fy)
+        return {"horizontal_deg": math.degrees(horizontal), "vertical_deg": math.degrees(vertical)}
 
     def color_jpeg(self, quality: int = 85) -> bytes:
         """Encode the color frame as JPEG bytes."""

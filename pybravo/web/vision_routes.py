@@ -15,7 +15,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, HTTPException, WebSocket
 from fastapi.responses import Response, StreamingResponse
@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="vision-call")
 _STREAM_BOUNDARY = b"pybravoframe"
-_PASSED_HEADERS = ("x-frame-seq", "x-captured-at", "x-received-at", "x-frame-offset-ms")
+_PASSED_HEADERS = ("x-frame-seq", "x-captured-at", "x-received-at", "x-frame-offset-ms",
+                   "x-depth-aligned-to-color", "x-depth-units", "x-depth-sequence", "x-depth-stream-id")
 
 relays = RelayRegistry()
 
@@ -114,6 +115,11 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
         """Every configured camera with whether it is delivering frames, its frame rate and any error."""
         return await _json("/cameras")
 
+    @router.get("/api/vision/depth/point", summary="Measure a pixel in the depth camera's coordinates", **meta)
+    async def depth_point(x: int, y: int) -> dict:
+        """Factory-calibrated XYZ in millimetres; this is not a robot motion target."""
+        return await _json("/depth/point?" + urlencode({"x": x, "y": y}))
+
     @router.post("/api/vision/cameras/discover", summary="Find network cameras", **meta)
     async def discover_cameras(request: CameraDiscoverRequest | None = None) -> dict:
         """Network cameras that answer the discovery broadcast now, marking any already configured."""
@@ -137,7 +143,41 @@ def build_camera_router(*, require_enabled: Callable[[], Any], client: Callable[
     @router.post("/api/vision/cameras/{camera_id}/control", summary="Change a camera setting", **meta)
     async def control_camera(camera_id: str, request: CameraControlRequest) -> dict:
         return await _json(f"/cameras/{camera_id}/control", method="POST", payload=request.model_dump(),
-                           timeout=15.0)
+                           timeout=50.0 if request.var in ('capture', 'depth_mode') else 15.0)
+
+    @router.get("/api/vision/cameras/{camera_id}/femto/status", summary="Get Femto capture and depth status", **meta)
+    async def femto_status(camera_id: str) -> dict:
+        return await _json(f"/cameras/{quote(camera_id, safe='')}/femto/status")
+
+    @router.get("/api/vision/cameras/{camera_id}/femto/calibration", summary="Review Femto depth calibration", **meta)
+    async def femto_calibration(camera_id: str, run_id: str | None = None) -> dict:
+        query = "?" + urlencode({"run_id": run_id}) if run_id is not None else ""
+        return await _json(f"/cameras/{quote(camera_id, safe='')}/femto/calibration{query}")
+
+    @router.post("/api/vision/cameras/{camera_id}/femto/calibration", summary="Check Femto depth against the deck", **meta)
+    async def femto_calibration_run(camera_id: str) -> dict:
+        return await _json(f"/cameras/{quote(camera_id, safe='')}/femto/calibration", method="POST", payload={})
+
+    @router.get("/api/vision/cameras/{camera_id}/depth/native/frame", summary="Get native Femto depth preview", **meta)
+    async def camera_native_depth_frame(camera_id: str) -> Response:
+        return await _image(f"/cameras/{quote(camera_id, safe='')}/depth/native/frame", timeout=3.0)
+
+    @router.get('/api/vision/cameras/{camera_id}/depth/registered/frame', **meta)
+    async def femto_registered_rgb(camera_id: str):
+        return await _image(f"/cameras/{quote(camera_id, safe='')}/depth/registered/frame", timeout=5.0)
+
+    @router.get('/api/vision/cameras/{camera_id}/femto/point', **meta)
+    async def femto_depth_point(camera_id: str, x: int, y: int, sequence: int, stream_id: str | None = None):
+        parameters = {'x': x, 'y': y, 'sequence': sequence}
+        if stream_id is not None:
+            parameters['stream_id'] = stream_id
+        query = urlencode(parameters)
+        return await _json(f"/cameras/{quote(camera_id, safe='')}/femto/point?{query}")
+
+    @router.get('/api/vision/cameras/{camera_id}/femto/calibration/image', **meta)
+    async def femto_review_image(camera_id: str, run_id: str):
+        query = urlencode({'run_id': run_id})
+        return await _image(f"/cameras/{quote(camera_id, safe='')}/femto/calibration/image?{query}", timeout=5.0)
 
     @router.get("/api/vision/scene", summary="What the software believes is on the deck", **meta)
     async def expected_scene() -> dict:

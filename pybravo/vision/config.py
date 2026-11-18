@@ -19,7 +19,7 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("mjpeg_http", "uvc", "orbbec", "static", "replay", "synthetic")
+KINDS = ("mjpeg_http", "uvc", "orbbec", "realsense", "femto_bridge", "static", "replay", "synthetic")
 
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _RESERVED = {"id", "kind", "name", "roles", "enabled"}

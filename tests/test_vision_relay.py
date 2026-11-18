@@ -10,6 +10,7 @@ import pytest
 import uvicorn
 import websockets
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from websockets.exceptions import InvalidStatus
 
 from pybravo.vision import hub_api
@@ -45,6 +46,12 @@ class TickingSource(CameraSource):
             self._stop.wait(0.01)
 
 
+def exact_multipart_body():
+    jpeg = frame_jpeg(7)
+    return (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+            + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n--frame--\r\n")
+
+
 @pytest.fixture
 def vision_service():
     """A real vision service on a loopback port, with one ticking camera."""
@@ -53,6 +60,16 @@ def vision_service():
     hub_api.set_hub(hub)
     app = FastAPI()
     app.include_router(hub_api.router)
+
+    @app.get("/exact-multipart")
+    async def exact_multipart():
+        async def pieces():
+            payload = exact_multipart_body()
+            for piece in (payload[:7], payload[7:31], payload[31:]):
+                yield piece
+                await asyncio.sleep(0)
+        return StreamingResponse(pieces(), media_type="multipart/x-mixed-replace; boundary=frame")
+
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="off"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -147,6 +164,17 @@ async def test_http_stream_passes_the_service_stream_through_unframed(vision_ser
         await open_http_stream(vision_service + "/cameras/missing/stream")
     with pytest.raises(OSError):
         await open_http_stream("http://127.0.0.1:9/stream", timeout_s=0.5)
+
+
+async def test_http_relay_preserves_exact_multipart_bytes_from_real_uvicorn(vision_service):
+    """A tolerant MJPEG parser can hide leaked HTTP chunk sizes; byte equality cannot."""
+    content_type, body = await open_http_stream(vision_service + "/exact-multipart")
+    assert content_type.startswith("multipart/x-mixed-replace")
+
+    async def read_all():
+        return b"".join([chunk async for chunk in body])
+
+    assert await asyncio.wait_for(read_all(), 3) == exact_multipart_body()
 
 
 async def test_vision_calls_run_on_their_own_thread_pool():
