@@ -25,7 +25,8 @@ import yaml
 from pybravo.deck.labware import _coerce_dead_volume_ul, _placeholder_dead_volume_ul
 
 _SECTION_RE = re.compile(
-    r"\[HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Velocity11\\shared\\Labware\\Labware_Entries\\([^\]]+)\]"
+    r"\[HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Velocity11\\shared\\Labware\\Labware_Entries\\([^\]]+)\]",
+    re.IGNORECASE,  # registry keys are case-insensitive; exports write "Shared"
 )
 _KV_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"=(.*)$')
 
